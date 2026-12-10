@@ -2,10 +2,11 @@
 
 struct Settings g_settings = {
     "Balatro.exe",
+    "PSPALATRO",
     8,
     4,
     3,
-    0,
+    4,
     5,
     2,
     2,
@@ -551,20 +552,6 @@ void game_set_card_name(struct Card *card, char *name)
     sprintf(name, "%s of %s", rank, suit);
 }
 
-int game_poker_hand_sort_by_rank(const void *a, const void *b)
-{
-    struct CardIndex card_a = *((struct CardIndex *)a);
-    struct CardIndex card_b = *((struct CardIndex *)b);
-
-    if (card_a.card == NULL) return 1;
-    if (card_b.card == NULL) return -1;
-
-    int rank_a = card_a.card->enhancement == CARD_ENHANCEMENT_STONE ? -1 : card_a.card->rank;
-    int rank_b = card_b.card->enhancement == CARD_ENHANCEMENT_STONE ? -1 : card_b.card->rank;
-
-    return rank_a - rank_b;
-}
-
 // Get selected cards poker hand
 //
 // cards -> Array of card pointers to get the poker hand from
@@ -574,294 +561,19 @@ int game_poker_hand_sort_by_rank(const void *a, const void *b)
 
 int game_get_selected_poker_hand(struct Card *cards[], int card_count, int scoring_cards[], int *scoring_cards_count)
 {
-    int i;
-    bool skip = false;
+    // Vanilla evaluation lives in core/hands.c; flags come from run jokers
+    struct HandEvalFlags flags;
+    flags.four_fingers = game_util_has_joker_type(JOKER_TYPE_FOUR_FINGERS);
+    flags.shortcut = game_util_has_joker_type(JOKER_TYPE_SHORTCUT);
+    flags.smeared = game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER);
+    flags.splash = game_util_has_joker_type(JOKER_TYPE_SPLASH);
 
-    struct CardIndex selected_cards[5];
-    int current_select_card = 0;
+    struct HandEval eval;
+    int poker_hand = hands_evaluate(cards, card_count, &flags, &eval);
 
-    // get selected cards
-    for(i = 0; i < card_count; i++)
-    {
-        selected_cards[current_select_card].card = cards[i];
-        selected_cards[current_select_card++].index = i;
-    }
-    for(i = card_count; i < 5; i++)
-    {
-        selected_cards[current_select_card].card = NULL;
-        selected_cards[current_select_card++].index = -1;
-    }
+    *scoring_cards_count = hands_get_scoring_cards(&eval, poker_hand, cards, card_count, &flags, scoring_cards);
 
-    // sort selected cards by rank
-    qsort((void*)selected_cards, 5, sizeof(struct CardIndex), game_poker_hand_sort_by_rank);
-
-    // Set by default the scoring cards to all cards if card_count is 5
-    if (card_count == 5)
-    {
-        for (int i = 0; i < 5; i++)
-        {
-            scoring_cards[i] = i;
-        }
-        *scoring_cards_count = 5;
-    }
-
-    // Check for flush five
-    if (card_count == 5)
-    {
-        skip = false;
-        for(i = 1; i < 5; i++)
-        {
-            if (!game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                skip = true;
-                break;
-            }
-        }
-        if (!game_util_are_cards_same_suit(cards, 5)) skip = true;
-        if (!skip) return GAME_POKER_HAND_FLUSH_FIVE;
-    }
-
-    // Check for five of a kind
-    if (card_count == 5)
-    {
-        skip = false;
-        for(i = 1; i < 5; i++)
-        {
-            if (!game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                skip = true;
-                break;
-            }
-        }
-        if (!skip) return GAME_POKER_HAND_FIVE_OF_A_KIND;
-    }
-
-    // Check for flush five
-    // XXYYY or XXXYY
-    if (card_count == 5)
-    {
-        if (((game_util_are_2_cards_same_rank(selected_cards[0].card, selected_cards[1].card) &&
-              game_util_are_2_cards_same_rank(selected_cards[2].card, selected_cards[3].card) &&
-              game_util_are_2_cards_same_rank(selected_cards[3].card, selected_cards[4].card)) ||
-            (game_util_are_2_cards_same_rank(selected_cards[0].card, selected_cards[1].card) &&
-             game_util_are_2_cards_same_rank(selected_cards[1].card, selected_cards[2].card) &&
-             game_util_are_2_cards_same_rank(selected_cards[3].card, selected_cards[4].card))) &&
-            game_util_are_cards_same_suit(cards, 5))
-        {
-            return GAME_POKER_HAND_FLUSH_FIVE;
-        }
-    }
-
-    // Check for straight flush
-    if (card_count == 5)
-    {
-        skip = false;
-        for(i = 1; i < 5; i++)
-        {
-            if (!game_util_are_cards_rank_consecutive(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                skip = true;
-                break;
-            }
-        }
-        if (!skip && game_util_are_cards_same_suit(cards, 5)) return GAME_POKER_HAND_STRAIGHT_FLUSH;
-    }
-
-    // Check for four of a kind
-    if (card_count >= 4)
-    {
-        int same_rank_count = 0;
-        for(i = 1; i < card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count == 4)
-                {
-                    scoring_cards[0] = selected_cards[i-3].index;
-                    scoring_cards[1] = selected_cards[i-2].index;
-                    scoring_cards[2] = selected_cards[i-1].index;
-                    scoring_cards[3] = selected_cards[i].index;
-                    *scoring_cards_count = 4;
-
-                    if (selected_cards[0].card->enhancement == CARD_ENHANCEMENT_STONE)
-                    {
-                        scoring_cards[4] = selected_cards[0].index;
-                        *scoring_cards_count = 5;
-                    }
-
-                    return GAME_POKER_HAND_FOUR_OF_A_KIND;
-                }
-            }
-            else
-            {
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    // Check for flush
-    if (card_count == 5)
-    {
-        if (game_util_are_cards_same_suit(cards, 5))
-        {
-            return GAME_POKER_HAND_FLUSH;
-        }
-    }
-
-    // Check for full house
-    // XXYYY or XXXYY
-    if (card_count == 5)
-    {
-        if ((game_util_are_2_cards_same_rank(selected_cards[0].card, selected_cards[1].card) &&
-        game_util_are_2_cards_same_rank(selected_cards[2].card, selected_cards[3].card) &&
-        game_util_are_2_cards_same_rank(selected_cards[3].card, selected_cards[4].card)) ||
-      (game_util_are_2_cards_same_rank(selected_cards[0].card, selected_cards[1].card) &&
-       game_util_are_2_cards_same_rank(selected_cards[1].card, selected_cards[2].card) &&
-       game_util_are_2_cards_same_rank(selected_cards[3].card, selected_cards[4].card)))
-        {
-            return GAME_POKER_HAND_FULL_HOUSE;
-        }
-    }
-
-    // Check for straight
-    if (card_count == 5)
-    {
-        skip = false;
-        for(i = 1; i < 5; i++)
-        {
-            if (!game_util_are_cards_rank_consecutive(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                skip = true;
-                break;
-            }
-        }
-        if (!skip) return GAME_POKER_HAND_STRAIGHT;
-    }
-
-    // Check for three of a kind
-    if (card_count >= 3)
-    {
-        int same_rank_count = 0;
-        for(i = 1; i < card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count == 3)
-                {
-                    scoring_cards[0] = selected_cards[i-2].index;
-                    scoring_cards[1] = selected_cards[i-1].index;
-                    scoring_cards[2] = selected_cards[i].index;
-                    *scoring_cards_count = 3;
-
-                    for(int j = 0; j < card_count - 3; j++)
-                    {
-                        if (selected_cards[j].card->enhancement == CARD_ENHANCEMENT_STONE)
-                        {
-                            scoring_cards[*scoring_cards_count] = selected_cards[j].index;
-                            *scoring_cards_count = *scoring_cards_count + 1;
-                        }
-                    }
-
-                    return GAME_POKER_HAND_THREE_OF_A_KIND;
-                }
-            }
-            else
-            {
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    // Check for two pairs
-    if (card_count >= 4)
-    {
-        int same_rank_count = 0;
-        int pair_count = 0;
-        for(i = 1; i < card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count == 2 && pair_count == 1)
-                {
-                    scoring_cards[2] = selected_cards[i-1].index;
-                    scoring_cards[3] = selected_cards[i].index;
-                    *scoring_cards_count = 4;
-
-                    if (selected_cards[0].card->enhancement == CARD_ENHANCEMENT_STONE)
-                    {
-                        scoring_cards[4] = selected_cards[0].index;
-                        *scoring_cards_count = 5;
-                    }
-
-                    return GAME_POKER_HAND_TWO_PAIR;
-                }
-            }
-            else
-            {
-                if (same_rank_count == 2)
-                {
-                    if (pair_count == 0)
-                    {
-                        scoring_cards[0] = selected_cards[i-2].index;
-                        scoring_cards[1] = selected_cards[i-1].index;
-                    }
-                    pair_count++;
-                }
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    // Check for pair
-    if (card_count >= 2)
-    {
-        for(i = 1; i < card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i].card, selected_cards[i-1].card))
-            {
-                scoring_cards[0] = selected_cards[i-1].index;
-                scoring_cards[1] = selected_cards[i].index;
-                *scoring_cards_count = 2;
-
-                for(int j = 0; j < card_count - 2; j++)
-                {
-                    if (selected_cards[j].card->enhancement == CARD_ENHANCEMENT_STONE)
-                    {
-                        scoring_cards[*scoring_cards_count] = selected_cards[j].index;
-                        *scoring_cards_count = *scoring_cards_count + 1;
-                    }
-                }
-
-                return GAME_POKER_HAND_PAIR;
-            }
-        }
-    }
-
-    // Check high card
-    if (card_count > 0)
-    {
-        scoring_cards[0] = selected_cards[card_count-1].index;
-        *scoring_cards_count = 1;
-
-        for(int j = 0; j < card_count - 1; j++)
-        {
-            if (selected_cards[j].card->enhancement == CARD_ENHANCEMENT_STONE)
-            {
-                scoring_cards[*scoring_cards_count] = selected_cards[j].index;
-                *scoring_cards_count = *scoring_cards_count + 1;
-            }
-        }
-
-        return GAME_POKER_HAND_HIGH_CARD;
-    }
-
-    return GAME_POKER_HAND_NONE;
+    return poker_hand;
 }
 
 void game_discard_card(int i)
@@ -1163,10 +875,10 @@ void game_init_booster_items()
             {
                 g_game_state.shop.booster_items[i].available = true;
                 g_game_state.shop.booster_items[i].type = ITEM_TYPE_CARD;
-                g_game_state.shop.booster_items[i].info.card.rank = rand() % 13;
-                g_game_state.shop.booster_items[i].info.card.suit = rand() % 4;
+                g_game_state.shop.booster_items[i].info.card.rank = rng_range(RNG_STREAM_BOOSTER, 0, 12);
+                g_game_state.shop.booster_items[i].info.card.suit = rng_range(RNG_STREAM_BOOSTER, 0, 3);
                 g_game_state.shop.booster_items[i].info.card.edition = game_util_get_random_booster_card_edition();
-                int enhancement = (rand() % (CARD_ENHANCEMENT_COUNT + 3)) - 3;
+                int enhancement = rng_range(RNG_STREAM_BOOSTER, -3, CARD_ENHANCEMENT_COUNT - 1);
                 g_game_state.shop.booster_items[i].info.card.enhancement = MAX(0, enhancement);
                 g_game_state.shop.booster_items[i].info.card.extra_chips = 0;
                 g_game_state.shop.booster_items[i].info.card.seal = 0;
@@ -1523,6 +1235,13 @@ bool game_init_load_file_values()
                 if (token_type != INI_TOKEN_VALUE) return false;
                 strcpy(g_settings.archive_file_name, buffer);
             }
+            else if (!strcmp(buffer, "seed"))
+            {
+                token_type = ini_read_token(buffer, 128);
+                if (token_type != INI_TOKEN_VALUE) return false;
+                strncpy(g_settings.seed, buffer, sizeof(g_settings.seed) - 1);
+                g_settings.seed[sizeof(g_settings.seed) - 1] = '\0';
+            }
             else if (!strcmp(buffer, "hand_size"))
             {
                 token_type = ini_read_token(buffer, 128);
@@ -1644,15 +1363,16 @@ void game_set_random_blinds()
         }
     }
 
-    g_game_state.current_blinds[2] = g_blind_types[bosses[random_int(0, count-1)] < GAME_BLIND_TYPE_COUNT ? bosses[random_int(0, count-1)] : GAME_BLIND_LARGE];
+    int boss_index = rng_range(RNG_STREAM_BLIND, 0, count - 1);
+    g_game_state.current_blinds[2] = g_blind_types[(boss_index >= 0 && boss_index < GAME_BLIND_TYPE_COUNT) ? bosses[boss_index] : GAME_BLIND_LARGE];
 }
 
 void game_init_logic()
 {
-    srand(time(0));
+    // Deterministic run seeding (settings.ini `seed`; vanilla-style pools)
+    rng_set_seed(g_settings.seed);
 
-    // TODO: ignoring spectral boosters for now
-    for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT - 1; i++)
+    for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT; i++)
     {
         for (int j = 0; j < BOOSTER_PACK_SIZE_COUNT; j++)
         {
@@ -1969,7 +1689,8 @@ void game_init_draw_object(struct DrawObject *draw)
 
 struct Card *game_set_new_card()
 {
-    // TODO: Check if over the limit
+    if (g_game_state.all_cards.card_count >= MAX_CARDS) return NULL;
+
     g_game_state.all_cards.card_count++;
     return &g_game_state.all_cards.cards[g_game_state.all_cards.card_count-1];
 }
@@ -1989,11 +1710,11 @@ void game_add_card_to_hand(struct Card *card)
 void game_add_card_shuffled_to_current_deck(struct Card *card)
 {
     g_game_state.current_deck.card_count++;
-    int card_position = rand() % g_game_state.current_deck.card_count;
+    int card_position = rng_range(RNG_STREAM_OTHER, 0, g_game_state.current_deck.card_count - 1);
 
     if (card_position < g_game_state.current_deck.card_count - 1)
     {
-        for (int i = g_game_state.current_deck.card_count - 1; i > g_game_state.current_deck.card_count - 1; i--)
+        for (int i = g_game_state.current_deck.card_count - 1; i > card_position; i--)
         {
             g_game_state.current_deck.cards[i] = g_game_state.current_deck.cards[i - 1];
         }

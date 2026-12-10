@@ -482,19 +482,22 @@ void event_init_show_number(int index)
     g_game_state.score_number.score_number_type = event->sub_type;
     g_game_state.score_number.card = card;
     g_game_state.score_number.joker = joker;
+    char number_str[32];
     switch(event->sub_type)
     {
         case SCORE_NUMBER_ADD_CHIPS:
-            sprintf(g_game_state.score_number.text, "+%g", event->number);
+            format_score(event->number, number_str, sizeof(number_str));
+            snprintf(g_game_state.score_number.text, sizeof(g_game_state.score_number.text), "+%s", number_str);
             break;
         case SCORE_NUMBER_ADD_MULT:
-            sprintf(g_game_state.score_number.text, "+%g MULT", event->number);
+            format_score(event->number, number_str, sizeof(number_str));
+            snprintf(g_game_state.score_number.text, sizeof(g_game_state.score_number.text), "+%s MULT", number_str);
             break;
         case SCORE_NUMBER_MULT_MULT:
-            sprintf(g_game_state.score_number.text, "x%g MULT", event->number);
+            snprintf(g_game_state.score_number.text, sizeof(g_game_state.score_number.text), "x%g MULT", event->number);
             break;
         case SCORE_NUMBER_ADD_MONEY:
-            sprintf(g_game_state.score_number.text, "$%g", event->number);
+            snprintf(g_game_state.score_number.text, sizeof(g_game_state.score_number.text), "$%g", event->number);
             break;
         case SCORE_NUMBER_AGAIN:
             strcpy(g_game_state.score_number.text, "AGAIN");

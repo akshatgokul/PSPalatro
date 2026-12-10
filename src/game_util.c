@@ -131,9 +131,7 @@ int game_util_sort_by_rank_func(const void *a, const void *b)
 
 bool game_util_are_2_cards_same_rank(struct Card *card1, struct Card *card2)
 {
-    if (card1->enhancement == CARD_ENHANCEMENT_STONE || card2->enhancement == CARD_ENHANCEMENT_STONE) return false;
-
-    return card1->rank == card2->rank;
+    return hands_same_rank(card1, card2);
 }
 
 bool game_util_are_cards_rank_consecutive(struct Card *card1, struct Card *card2)
@@ -172,243 +170,72 @@ bool game_util_are_cards_same_suit(struct Card *cards[], int card_count)
     return true;
 }
 
+// Build the evaluation flags from the current run's jokers.
+static void game_util_build_hand_flags(struct HandEvalFlags *flags)
+{
+    flags->four_fingers = game_util_has_joker_type(JOKER_TYPE_FOUR_FINGERS);
+    flags->shortcut = game_util_has_joker_type(JOKER_TYPE_SHORTCUT);
+    flags->smeared = game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER);
+    flags->splash = game_util_has_joker_type(JOKER_TYPE_SPLASH);
+}
+
+// Evaluate the current played hand once and share the matches with the
+// "contains" predicates below (vanilla semantics, incl. back-fills).
+static int game_util_eval_played_hand(struct HandEval *eval)
+{
+    struct HandEvalFlags flags;
+    game_util_build_hand_flags(&flags);
+
+    struct Card *cards[HANDS_MAX_CARDS];
+    int card_count = MIN(g_game_state.played_hand.card_count, HANDS_MAX_CARDS);
+    for (int i = 0; i < card_count; i++)
+    {
+        cards[i] = g_game_state.played_hand.cards[i];
+    }
+
+    return hands_evaluate(cards, card_count, &flags, eval);
+}
+
 bool game_util_played_hand_contains_pair()
 {
-    struct Card *selected_cards[5];
-
-    if (g_game_state.played_hand.card_count < 2)
-    {
-        return false;
-    }
-
-    for(int i = 0; i < 5; i++)
-    {
-        if (i < g_game_state.played_hand.card_count)
-        {
-            selected_cards[i] = g_game_state.played_hand.cards[i];
-        }
-        else
-        {
-            selected_cards[i] = NULL;
-        }
-    }
-
-    qsort((void*)selected_cards, 5, sizeof(struct Card *), game_util_sort_by_rank_func);
-
-    if (g_game_state.played_hand.card_count >= 2)
-    {
-        for(int i = 1; i < g_game_state.played_hand.card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i], selected_cards[i-1]))
-            {
-                return true;
-            }
-        }
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_pair(&eval);
 }
 
 bool game_util_played_hand_contains_three_of_a_kind()
 {
-    struct Card *selected_cards[5];
-
-    if (g_game_state.played_hand.card_count < 2)
-    {
-        return false;
-    }
-
-    for(int i = 0; i < 5; i++)
-    {
-        if (i < g_game_state.played_hand.card_count)
-        {
-            selected_cards[i] = g_game_state.played_hand.cards[i];
-        }
-        else
-        {
-            selected_cards[i] = NULL;
-        }
-    }
-
-    qsort((void*)selected_cards, 5, sizeof(struct Card *), game_util_sort_by_rank_func);
-
-    if (g_game_state.played_hand.card_count >= 3)
-    {
-        int same_rank_count = 0;
-        for(int i = 1; i < g_game_state.played_hand.card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i], selected_cards[i-1]))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count == 3)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_three_of_a_kind(&eval);
 }
 
 bool game_util_played_hand_contains_four_of_a_kind()
 {
-    struct Card *selected_cards[5];
-
-    if (g_game_state.played_hand.card_count < 2)
-    {
-        return false;
-    }
-
-    for(int i = 0; i < 5; i++)
-    {
-        if (i < g_game_state.played_hand.card_count)
-        {
-            selected_cards[i] = g_game_state.played_hand.cards[i];
-        }
-        else
-        {
-            selected_cards[i] = NULL;
-        }
-    }
-
-    qsort((void*)selected_cards, 5, sizeof(struct Card *), game_util_sort_by_rank_func);
-
-    if (g_game_state.played_hand.card_count >= 3)
-    {
-        int same_rank_count = 0;
-        for(int i = 1; i < g_game_state.played_hand.card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i], selected_cards[i-1]))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count == 4)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_four_of_a_kind(&eval);
 }
 
 bool game_util_played_hand_contains_two_pair()
 {
-    struct Card *selected_cards[5];
-
-    if (g_game_state.played_hand.card_count < 2)
-    {
-        return false;
-    }
-
-    for(int i = 0; i < 5; i++)
-    {
-        if (i < g_game_state.played_hand.card_count)
-        {
-            selected_cards[i] = g_game_state.played_hand.cards[i];
-        }
-        else
-        {
-            selected_cards[i] = NULL;
-        }
-    }
-
-    qsort((void*)selected_cards, 5, sizeof(struct Card *), game_util_sort_by_rank_func);
-
-    if (g_game_state.played_hand.card_count >= 4)
-    {
-        int same_rank_count = 0;
-        int pair_count = 0;
-        for(int i = 1; i < g_game_state.played_hand.card_count; i++)
-        {
-            if (game_util_are_2_cards_same_rank(selected_cards[i], selected_cards[i-1]))
-            {
-                if (same_rank_count == 0) same_rank_count = 2; else same_rank_count++;
-
-                if (same_rank_count >= 2 && pair_count == 1)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                if (same_rank_count >= 2)
-                {
-                    pair_count++;
-                }
-                same_rank_count = 0;
-            }
-        }
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_two_pair(&eval);
 }
 
 bool game_util_played_hand_contains_straight()
 {
-    struct Card *selected_cards[5];
-
-    if (g_game_state.played_hand.card_count < 2)
-    {
-        return false;
-    }
-
-    for(int i = 0; i < 5; i++)
-    {
-        if (i < g_game_state.played_hand.card_count)
-        {
-            selected_cards[i] = g_game_state.played_hand.cards[i];
-        }
-        else
-        {
-            selected_cards[i] = NULL;
-        }
-    }
-
-    qsort((void*)selected_cards, 5, sizeof(struct Card *), game_util_sort_by_rank_func);
-
-    if (g_game_state.played_hand.card_count == 5)
-    {
-        for(int i = 1; i < 5; i++)
-        {
-            if (!game_util_are_cards_rank_consecutive(selected_cards[i], selected_cards[i-1]))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_straight(&eval);
 }
 
 bool game_util_played_hand_contains_flush()
 {
-    if (g_game_state.played_hand.card_count == 5)
-    {
-        for(int i = 1; i < g_game_state.played_hand.card_count; i++)
-        {
-            for(int j = 0; j < i; j++)
-            {
-                if (!game_util_are_2_cards_same_suit(g_game_state.played_hand.cards[i], g_game_state.played_hand.cards[j])) return false;
-            }
-        }
-
-        return true;
-    }
-
-    return false;
+    struct HandEval eval;
+    game_util_eval_played_hand(&eval);
+    return hands_contains_flush(&eval);
 }
 
 bool game_util_played_hand_contains_scoring_face()
@@ -450,12 +277,12 @@ bool game_util_is_consumable_slot_available()
 
 int game_util_get_joker_buy_price(struct Joker *joker)
 {
-    return g_joker_types[joker->type].value;
+    return shop_joker_buy_price(joker->value, joker->edition, game_util_get_discount_percent());
 }
 
 int game_util_get_joker_sell_price(struct Joker *joker)
 {
-    return g_joker_types[joker->type].value / 2;
+    return shop_joker_sell_price(game_util_get_joker_buy_price(joker), joker->sell_bonus);
 }
 
 int game_util_get_booster_price(struct BoosterPack *booster)
@@ -475,16 +302,12 @@ int game_util_get_booster_price(struct BoosterPack *booster)
 
 int game_util_get_first_shop_single_index()
 {
-    int index = -1;
-
-    do
+    for (int index = 0; index < g_game_state.shop.total_items; index++)
     {
-        index++;
-    } while (!g_game_state.shop.items[index].available && index < g_game_state.shop.total_items - 1);
+        if (g_game_state.shop.items[index].available) return index;
+    }
 
-    if (!g_game_state.shop.items[index].available) return -1;
-
-    return index;
+    return -1;
 }
 
 struct IntListElement {
@@ -555,7 +378,7 @@ int game_util_get_new_joker_type(int excluded_joker_types[], int excluded_joker_
     if (!only_commons)
     {
         rarity = JOKER_RARITY_RARE;
-        int r = rand()%100;
+        int r = rng_range(RNG_STREAM_JOKER, 0, 99);
         if (r < GAME_CHANCE_COMMON_JOKER) { rarity = JOKER_RARITY_COMMON; }
         else if (r < (GAME_CHANCE_COMMON_JOKER + GAME_CHANCE_UNCOMMON_JOKER)) { rarity = JOKER_RARITY_UNCOMMON; }
     }
@@ -589,7 +412,7 @@ int game_util_get_new_joker_type(int excluded_joker_types[], int excluded_joker_
     // TODO : add repeated jokers if possible_joker_count == 0
     if (possible_joker_count == 0) return 0;
 
-    return possible_jokers[rand()%possible_joker_count];
+    return possible_jokers[rng_range(RNG_STREAM_JOKER, 0, possible_joker_count - 1)];
 }
 
 int game_util_get_new_tarot_type(int excluded_tarot_types[], int excluded_tarot_types_count)
@@ -619,10 +442,10 @@ int game_util_get_new_tarot_type(int excluded_tarot_types[], int excluded_tarot_
 
     if (possible_tarot_count == 0)
     {
-        return rand()%TAROT_TYPE_COUNT;
+        return rng_range(RNG_STREAM_SHOP_TAROT, 0, TAROT_TYPE_COUNT - 1);
     }
 
-    return possible_tarot[rand()%possible_tarot_count];
+    return possible_tarot[rng_range(RNG_STREAM_SHOP_TAROT, 0, possible_tarot_count - 1)];
 }
 
 int game_util_get_new_planet_type(int excluded_planet_types[], int excluded_planet_types_count)
@@ -656,10 +479,10 @@ int game_util_get_new_planet_type(int excluded_planet_types[], int excluded_plan
 
     if (possible_planet_count == 0)
     {
-        return rand()%PLANET_TYPE_COUNT;
+        return rng_range(RNG_STREAM_SHOP_PLANET, 0, PLANET_TYPE_COUNT - 1);
     }
 
-    return possible_planet[rand()%possible_planet_count];
+    return possible_planet[rng_range(RNG_STREAM_SHOP_PLANET, 0, possible_planet_count - 1)];
 }
 
 int game_util_get_planet_buy_price(struct Planet *planet)
@@ -761,7 +584,7 @@ void game_util_shuffle_deck(struct CardReferences *deck)
 
 int game_util_rand(int min, int max)
 {
-    return rand() % ((max + 1) - min) + min;
+    return rng_range(RNG_STREAM_OTHER, min, max);
 }
 
 bool game_util_chance_occurs(int num, int den)
@@ -777,7 +600,7 @@ bool game_util_chance_occurs(int num, int den)
         return true;
     }
 
-    return game_util_rand(0, den - 1) < num;
+    return rng_chance(RNG_STREAM_EVENT, num, den);
 }
 
 int game_util_get_lowest_rank_held_in_hand()
@@ -865,29 +688,25 @@ int game_util_get_first_shop_booster_item_index()
 
 double random_double(double min, double max)
 {
-    double range = max - min;
-    return ((double)rand() / (double)RAND_MAX) * range + min;
+    return rng_double(RNG_STREAM_OTHER, min, max);
 }
 
 float random_float(float min, float max)
 {
-    float range = max - min;
-    return ((float)rand() / (float)RAND_MAX) * range + min;
+    return rng_float(RNG_STREAM_OTHER, min, max);
 }
 
 int random_int(int min, int max)
 {
-    int range = (max) - min + 1;
-    return round(((double)rand() / (double)RAND_MAX) * (double)range + (double)min - 0.5);
+    return rng_range(RNG_STREAM_OTHER, min, max);
 }
 
 void game_util_get_new_booster_pack(int *type, int *size)
 {
-    double r = random_double(0.0, g_booster_packs_weights_total);
+    double r = rng_double(RNG_STREAM_BOOSTER, 0.0, g_booster_packs_weights_total);
 
     double t = 0.0;
-    // TODO: ignoring spectral boosters for now
-    for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT - 1; i++)
+    for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT; i++)
     {
         for (int j = 0; j < BOOSTER_PACK_SIZE_COUNT; j++)
         {
@@ -1043,8 +862,8 @@ bool game_util_has_room_in_consumables()
 
 bool game_util_has_room_in_jokers()
 {
-    // TODO: Account for negative jokers
-    return g_game_state.jokers.joker_count < g_game_state.joker_slots;
+    // Negative jokers do not occupy slots
+    return (g_game_state.jokers.joker_count - g_game_state.jokers.negative_count) < g_game_state.joker_slots;
 }
 
 int game_util_get_card_original_chips(struct Card *card)
@@ -1158,12 +977,19 @@ int game_util_get_hands()
     int hands = g_game_state.total_hands;
 
     hands -= game_util_get_real_joker_type_count(JOKER_TYPE_TROUBADOUR);
+    hands += game_util_get_real_joker_type_count(JOKER_TYPE_BURGLAR) * 3;
 
     return MAX(1, hands);
 }
 
 int game_util_get_discards()
 {
+    // Burglar: "When a Blind is selected, gain +3 hands and lose all discards"
+    if (game_util_get_real_joker_type_count(JOKER_TYPE_BURGLAR) > 0)
+    {
+        return 0;
+    }
+
     int discards = g_game_state.total_discards;
 
     discards += game_util_get_real_joker_type_count(JOKER_TYPE_DRUNKARD);
@@ -1186,21 +1012,25 @@ int game_util_get_hand_size()
 
 int game_util_get_shop_joker_edition()
 {
-    if (random_int(1, 1000) <= 3) return CARD_EDITION_NEGATIVE;
-    if (random_int(1, 100) == 1) return CARD_EDITION_POLYCHROME;
-    if (random_int(1, 50) == 3) return CARD_EDITION_HOLOGRAPHIC;
-    if (random_int(1, 25) == 1) return CARD_EDITION_FOIL;
+    if (rng_range(RNG_STREAM_EDITION, 1, 1000) <= 3) return CARD_EDITION_NEGATIVE;
+    if (rng_range(RNG_STREAM_EDITION, 1, 100) == 1) return CARD_EDITION_POLYCHROME;
+    if (rng_range(RNG_STREAM_EDITION, 1, 50) == 3) return CARD_EDITION_HOLOGRAPHIC;
+    if (rng_range(RNG_STREAM_EDITION, 1, 25) == 1) return CARD_EDITION_FOIL;
 
     return CARD_EDITION_BASE;
 }
 
 int game_util_get_random_booster_card_edition()
 {
-    int r = random_int(0, 99);
+    int r = rng_range(RNG_STREAM_EDITION, 0, 99);
     if (r < 50) return CARD_EDITION_BASE;
     else if (r < 50 + 25) return CARD_EDITION_FOIL;
     else if (r < 50 + 25 + 17) return CARD_EDITION_HOLOGRAPHIC;
     else return CARD_EDITION_POLYCHROME;
+}
 
-    return CARD_EDITION_BASE;
+int game_util_get_discount_percent()
+{
+    // Vouchers extend this: Clearance Sale 25%, Liquidation 50%
+    return 0;
 }

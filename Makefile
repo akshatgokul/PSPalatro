@@ -17,7 +17,12 @@ OBJS = src/main.o \
        src/entity_event.o \
        src/automated_events.o \
        src/game_input.o \
-       src/game.o
+       src/game.o \
+       src/core/rng.o \
+       src/core/hands.o \
+       src/core/format.o \
+       src/core/shop.o \
+       src/core/save.o
 
 CFLAGS = -Wall -Wno-unused-label -G0 -Ofast
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti

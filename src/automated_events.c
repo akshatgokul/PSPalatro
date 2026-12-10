@@ -728,7 +728,7 @@ bool automated_event_score()
                 }
                 break;
             case JOKER_TYPE_BUSINESS_CARD:
-                if (game_util_is_card_face(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]) & game_util_chance_occurs(1, 2))
+                if (game_util_is_card_face(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]) && game_util_chance_occurs(1, 2))
                 {
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 2, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD))
                 }
@@ -992,7 +992,9 @@ bool automated_event_score()
         {
             if (g_game_state.score + g_game_state.current_base_chips * g_game_state.current_base_mult < game_get_current_blind_score())
             {
-                AUTO_EVENT_GO_TO_STAGE(DISCARD_DEALT_HAND)
+                // Round not won: glass cards still shatter on every played hand
+                AUTO_EVENT_SET_VAL(SCORE_PARAM_SCORING_CARD_COUNTER, 0)
+                AUTO_EVENT_GO_TO_STAGE(CHECK_GLASS_CARDS)
             }
             else
             {
@@ -1076,11 +1078,9 @@ bool automated_event_score()
                 break;
             case JOKER_TYPE_JOKER_STENCIL:
             {
-                double mult = 1.0;
-                if ((g_game_state.joker_slots + g_game_state.jokers.negative_count) - g_game_state.jokers.joker_count > 0)
-                {
-                    mult = 1.0 + (double)(g_game_state.joker_slots - g_game_state.jokers.joker_count);
-                }
+                // Vanilla: X1 per empty Joker slot, counting this card's slot
+                double mult = (double)((g_game_state.joker_slots + g_game_state.jokers.negative_count) - g_game_state.jokers.joker_count + 1);
+                if (mult < 1.0) mult = 1.0;
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, (int)(mult * 100), 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
                 break;
             }
@@ -1870,37 +1870,36 @@ bool automated_event_cash_out()
             case JOKER_TYPE_DELAYED_GRAT:
             {
                 if (g_game_state.discards_used_in_round != 0) break;
-                if (g_game_state.cash_out_jokers < 0) g_game_state.cash_out_jokers = 0;
-                g_game_state.cash_out_jokers += 2 * game_util_get_discards();
-                g_game_state.cash_out_value += g_game_state.cash_out_jokers;
+                int delta = 2 * game_util_get_discards();
+                g_game_state.cash_out_jokers += delta;
+                g_game_state.cash_out_value += delta;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             }
             case JOKER_TYPE_ROCKET:
             {
-                if (g_game_state.cash_out_jokers < 0) g_game_state.cash_out_jokers = 0;
-                g_game_state.cash_out_jokers += game_util_get_joker_param(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER));
-                g_game_state.cash_out_value += g_game_state.cash_out_jokers;
+                int delta = game_util_get_joker_param(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER));
+                g_game_state.cash_out_jokers += delta;
+                g_game_state.cash_out_value += delta;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             }
             case JOKER_TYPE_TO_THE_MOON:
             {
-                if (g_game_state.cash_out_jokers < 0) g_game_state.cash_out_jokers = 0;
                 int value_to_consider = CLAMP(g_game_state.wealth, 0, 25);
-                g_game_state.cash_out_jokers += value_to_consider / 5;
-                g_game_state.cash_out_value += g_game_state.cash_out_jokers;
+                int delta = value_to_consider / 5;
+                g_game_state.cash_out_jokers += delta;
+                g_game_state.cash_out_value += delta;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             }
             case JOKER_TYPE_GOLDEN_JOKER:
             {
-                if (g_game_state.cash_out_jokers < 0) g_game_state.cash_out_jokers = 0;
                 g_game_state.cash_out_jokers += 4;
-                g_game_state.cash_out_value += g_game_state.cash_out_jokers;
+                g_game_state.cash_out_value += 4;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
@@ -2683,7 +2682,7 @@ bool automated_event_use_tarot()
                 g_game_state.selected_cards_count = 0;
 
                 g_game_state.last_used_consumable_item_type = ITEM_TYPE_TAROT;
-                g_game_state.last_used_consumable_tarot_planet_type = TAROT_TYPE_SUN;
+                g_game_state.last_used_consumable_tarot_planet_type = TAROT_TYPE_MOON;
                 break;
             }
             case TAROT_TYPE_SUN:
@@ -2964,21 +2963,25 @@ bool automated_event_select_blind()
             case JOKER_TYPE_MARBLE_JOKER:
                 event_add_shake_joker(AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER), 30);
                 struct Card *card = game_set_new_card();
-                card->edition = CARD_EDITION_BASE;
-                card->enhancement = CARD_ENHANCEMENT_STONE;
-                card->extra_chips = 0;
-                card->rank = rand() % 13;
-                card->suit = rand() % 4;
-                game_add_card_to_full_deck(card);
+                if (card != NULL)
+                {
+                    card->edition = CARD_EDITION_BASE;
+                    card->enhancement = CARD_ENHANCEMENT_STONE;
+                    card->extra_chips = 0;
+                    card->rank = rng_range(RNG_STREAM_OTHER, 0, 12);
+                    card->suit = rng_range(RNG_STREAM_OTHER, 0, 3);
+                    game_add_card_to_full_deck(card);
+                }
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             case JOKER_TYPE_CEREMONIAL_DAGGER:
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_CEREMONIAL_DAGGER, 1, AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER));
                 break;
             case JOKER_TYPE_BURGLAR:
+                // The +3 hands / 0 discards effect is applied in
+                // game_start_ingame() via game_util_get_hands()/get_discards()
+                // (this event runs before those are recomputed).
                 event_add_shake_joker(AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER), 30);
-                g_game_state.current_hands += 3;
-                g_game_state.current_discards = 0;
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             case JOKER_TYPE_RIFF_RAFF:

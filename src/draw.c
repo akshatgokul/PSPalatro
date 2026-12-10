@@ -154,7 +154,7 @@ bool game_init_draw()
             DEBUG_PRINTF("Loading blind chips (%d; %d)\n", i, j);
             sprintf(str, "Creating blind chips texture %d", i*3+j);
             game_draw_loading_text(str, COLOR_WHITE, COLOR_BLACK);
-            tex_blind_chips[i][j] = graphics_load_texture_from_image_16bit(&blind_chips_image, j * (BLIND_CHIP_WIDTH + 2) * 15, j * (BLIND_CHIP_HEIGHT + 2) * 15);
+            tex_blind_chips[i][j] = graphics_load_texture_from_image_16bit(&blind_chips_image, i * (BLIND_CHIP_WIDTH + 2) * 15, j * (BLIND_CHIP_HEIGHT + 2) * 15);
         }
     }
 
@@ -505,22 +505,25 @@ void game_draw_card(struct Card *card, struct DrawObject *draw_override)
     y -= ((CARD_HEIGHT * draw->scale) - CARD_HEIGHT) / 2.0f;
     float w = CARD_WIDTH * draw->scale;
     float h = CARD_HEIGHT * draw->scale;
-    card->draw.angle = -(SCREEN_WIDTH/2-x)/2000.0f;
+    // Pure render-time tilt: never written back into game state
+    // (writing card->draw.angle here broke replay determinism and
+    // deck-info rendering).
+    float angle = -(SCREEN_WIDTH/2-x)/2000.0f;
 
     graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[card->enhancement].x, g_enhancement_tex_coords[card->enhancement].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, card->draw.angle);
+    graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[card->enhancement].x, g_enhancement_tex_coords[card->enhancement].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
 
     if (card->enhancement != CARD_ENHANCEMENT_STONE)
     {
         if (card->rank < 7)
         {
             graphics_set_texture(tex_deck, GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * card->rank, 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, card->draw.angle);
+            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * card->rank, 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
         }
         else
         {
             graphics_set_texture(tex_deck2, GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * (card->rank - 7), 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, card->draw.angle);
+            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * (card->rank - 7), 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
         }
     }
 
@@ -1020,7 +1023,7 @@ void game_draw_left_info()
             y += 12;
             graphics_draw_text(font_small, "Score at least", 6, y, 1.0f, COLOR_WHITE);
             y += 12;
-            sprintf(str, "%g", game_get_current_blind_score());
+            format_score(game_get_current_blind_score(), str, sizeof(str));
             graphics_draw_text(font_big, str, BLIND_CHIP_WIDTH * 1.5f + 6, y + BLIND_CHIP_HEIGHT / 2 - 6, 1.0f, COLOR_SCORE_NUMBER_TEXT_ADD_MULT);
 
             struct BlindType *blind_type = &g_game_state.current_blinds[g_game_state.blind];
@@ -1065,7 +1068,7 @@ void game_draw_left_info()
     graphics_set_no_texture();
     graphics_draw_quad(6, y, 88, 12, 0, 0, 0, 0, COLOR_DARK_GREY);
     y += 2;
-    sprintf(str, "%g", g_game_state.score);
+    format_score(g_game_state.score, str, sizeof(str));
     graphics_draw_text_center(font_big, str, 2.0f + (DRAW_LEFT_INFO_WIDTH / 2.0f), y + 4, 1.0f, COLOR_WHITE);
 
     y += 18;
@@ -1097,11 +1100,11 @@ void game_draw_left_info()
     }
 
     y += 2;
-    sprintf(str, "%ld", g_game_state.current_base_chips);
+    format_score(g_game_state.current_base_chips, str, sizeof(str));
     graphics_draw_text_center(font_small, str, DRAW_LEFT_INFO_WIDTH / 4.0f, y + 4.0f, 1.0f, COLOR_WHITE);
     sprintf(str, "x");
     graphics_draw_text(font_small, str, 47, y, 1.0f, 0xFF8888FF);
-    sprintf(str, "%ld", g_game_state.current_base_mult);
+    format_score(g_game_state.current_base_mult, str, sizeof(str));
     graphics_draw_text_center(font_small, str, 2.0f + 3.0f * (DRAW_LEFT_INFO_WIDTH / 4.0f), y + 4.0f, 1.0f, COLOR_WHITE);
 
     y += 18;
@@ -1425,7 +1428,7 @@ void game_draw_end_game_info(const char *title, int color)
     graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
     graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
     graphics_draw_text_center(font_small, "Best Hand", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "%g", g_game_state.stats.max_score);
+    format_score(g_game_state.stats.max_score, str, sizeof(str));
     graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
     y += 22.0f;
     graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
@@ -1557,7 +1560,7 @@ void game_draw_blind_select()
         graphics_draw_text(font_small, "Score at least", x + 2, y, 1.0f, COLOR_WHITE);
 
         y += 10;
-        sprintf(str, "%g", game_util_get_blind_score(i));
+        format_score(game_util_get_blind_score(i), str, sizeof(str));
         graphics_draw_text(font_small, str, x + 2, y, 1.0f, COLOR_LIGHT_RED);
 
         if (i != g_game_state.blind)
