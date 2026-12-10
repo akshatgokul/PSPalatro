@@ -1,4 +1,6 @@
 ## InternalRegister (original developer of the project)
+## Onseshigo (fork)
+## [akshatgokul](https://github.com/akshatgokul) (fork)
 # <ins>PSPalatro</ins>
 
 This is a **limited** fan-recreation of the game **Balatro** for **Sony's Playstation Portable** console.
@@ -30,15 +32,20 @@ I did this for fun in whatever free time I managed to get.
 Not all implemented rules match the original game exactly, some of them I couldn't find information on (i.e. the probabilities of certain events).
 
 ### <ins>Features Implemented Now:</ins>
-- Main in-game loop
-- Shop (singles and boosters)
-- Card enhancements
-- Card editions
-- 80+ Jokers
-- Consumables **(except for spectral cards)**
-- Full and remaining deck view
-- Experimental background music implementation, works ok when overclock is enabled.
+- Main in-game loop, shop (singles, boosters, vouchers), skip tags
+- All 150 Jokers, 30 Blinds, 32 Vouchers, 24 Skip Tags, 18 Spectrals, card seals/enhancements/editions
+- All 15 Decks and 8 Stakes (with Eternal/Perishable/Rental stickers), Endless Mode, seeded runs
+- Title screen, New Run screen (deck, stake, seed), pause menu and Options
+- Save / Continue: the run is checkpointed on entering Blind Select, entering the Shop and at the start of each round
+- Background music (5 tracks) and sound effects played from your own Balatro executable
+- Full and remaining deck view, run info (L/R switches poker hands / blinds / vouchers)
 - Natural negative jokers
+
+### <ins>Controls</ins>
+- D-pad: move, Cross: select/confirm, Square: play hand, Triangle: discard, Circle: clear selection
+- L / R triggers: sell / use or buy (where shown); in the run info screen they flip between its tabs
+- START: pause menu (Resume / New Run / Options / Main Menu)
+- New Run screen: Left/Right picks the Deck, Up/Down the Stake, Square edits the seed, Triangle resets it to Random
 
 #### Refer to the Balatro Wiki for better understand of card effects and game features:
 <a href="https://balatrowiki.org/">
@@ -89,7 +96,28 @@ streams, shop pricing, end-of-round payouts, and save serialization.
 3. Modify the `settings.ini` file (see below for details). `(optional)`
 
 The first launch takes a while: the game extracts and decodes every texture
-from your Balatro executable on the PSP CPU.
+from your Balatro executable on the PSP CPU and stores the decoded images in a
+`cache/` folder next to `EBOOT.PBP` (about 14 MB). Later launches read that cache
+instead. Each cached file is keyed by its asset's CRC in the executable, so a new
+Balatro version rebuilds it on its own; a damaged file is ignored and rebuilt. If the
+Memory Stick is full or locked, the game still starts (slowly) and says so. Deleting
+`cache/` is always safe.
+
+## <ins>Deploy checklist</ins>
+
+1. `sh scripts/build_hash.sh` builds twice in Docker and must print `reproducible`; it writes
+   `EBOOT.PBP.sha256`. Keep that hash with the release.
+2. Check the version on the first boot line (`PSPalatro <VERSION>`, set in the `Makefile`).
+3. Folder `ms0:/PSP/GAME/PSPalatro/`: `EBOOT.PBP`, everything from `assets/` (incl.
+   `editions.png`, `settings.ini`), and your own `Balatro.exe`. Never ship `Balatro.exe` or `cache/`.
+4. Free space: about 14 MB for `cache/` plus the save (under 1 MB).
+5. First boot shows the yellow "building the texture cache" note; the second boot must skip it.
+6. On a real PSP, run one ante and check: save at Blind Select, sleep and wake, HOME quit then
+   Continue, pulling the Memory Stick mid-run (red banner, run keeps going, saves again once it is
+   back; music and new booster art read `Balatro.exe` and may fail while it is out), battery level
+   after the ante, and the same with `overclock = true`.
+7. 32 MB model (PSP-1000): boot an `AUTOTEST=1` build (writes `memory.txt`) or `DEBUG=1` (stdout);
+   `largest free block` after boot must be at least 4096 KB.
 
 ## <ins>Configuration</ins> (`settings.ini` file)
 
@@ -109,3 +137,27 @@ The `settings.ini` file can have the following entries:
 - overclock (boolean) - set the CPU and BUS clocks to 333Mhz, which I believe it to be fine for the PSP, it may however drain the battery faster
 - ante_score_scaling (int) - how the ante score scales (values from 1 to 3)
 - speed (int) - how fast scoring is (values from 1 to 5)
+- deck (int) - default deck on the New Run screen (0-14)
+- stake (int) - default stake on the New Run screen (0-7)
+- music_volume / sfx_volume (int) - volumes from 0 to 10
+- high_contrast (boolean) - use the high contrast card deck (`8BitDeck_opt2.png`); applies on the next launch
+- unlock_all (boolean) - all stakes selectable (default true); off = a win on a stake unlocks the next one
+
+The Options screen (title and pause menu) edits `speed`, `move_cards`, `overclock`,
+`high_contrast`, `unlock_all` and both volumes and writes them back to `settings.ini`,
+keeping every other line.
+
+## <ins>Save files</ins>
+
+Run checkpoints and profile data are saved via the native PSP Savedata Utility (`sceUtilitySavedata`)
+so they appear in the XMB **Saved Data Utility** menu with PSPalatro's icon and background:
+- **Location:** `ms0:/PSP/SAVEDATA/PSPALATRO0000/` (in PPSSPP: `<memstick>/PSP/SAVEDATA/PSPALATRO0000/`).
+- **Contents:** a single versioned, checksummed container (`SAVE.BIN`) holding both the active run
+  checkpoint (used by **Continue**) and cumulative profile stats (runs played, wins, best ante, and
+  stake unlocks when `unlock_all = false`). Quitting from the pause menu saves at Blind Select;
+  elsewhere the last checkpoint stands. A finished run clears the checkpoint while keeping the profile.
+- **Automatic migration & fallback:** on first launch with legacy `save.dat` or `profile.dat` files
+  next to `EBOOT.PBP`, PSPalatro imports them into native savedata automatically without modifying or
+  deleting the old files. If the PSP savedata utility is unavailable, it falls back to writing
+  `save.dat` and `profile.dat` next to `EBOOT.PBP`.
+

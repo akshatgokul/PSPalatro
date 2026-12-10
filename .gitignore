@@ -11,3 +11,7 @@ editions.png
 settings.ini
 balatro
 .vscode
+out/
+!tests/*.sh
+tests/build/
+tools/__pycache__/

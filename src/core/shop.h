@@ -10,6 +10,12 @@
 
 #include "state.h"
 
+// Inflation challenge: extra_cost added to every price before the discount (Card.extra_cost = G.GAME.inflation).
+// shop_set_inflation mirrors GameState.inflation (call after a new run / load); shop_inflate bumps it by the
+// active challenge's step (0 outside Inflation) and re-mirrors.
+void shop_set_inflation(int inflation);
+void shop_inflate(struct GameState *state);
+
 // $ surcharge added by an edition (0 for CARD_EDITION_BASE).
 int shop_edition_surcharge(int edition);
 

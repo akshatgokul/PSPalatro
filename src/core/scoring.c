@@ -24,8 +24,8 @@ int scoring_played_card_repeats(const struct Card *card,
     if (sources->hack > 0 && is_hack_rank(card)) extra += sources->hack;
     if (sources->dusk > 0 && is_final_hand) extra += sources->dusk;
     if (sources->sock_and_buskin > 0 && is_face) extra += sources->sock_and_buskin;
-    // Hanging Chad retriggers the first scoring card 2 times (per copy)
-    if (sources->hanging_chad > 0 && is_first_scoring_card) extra += 2 * sources->hanging_chad;
+    // Hanging Chad (balatro_src/game.lua:488 config = {extra = 1}): retriggers first scoring card 1 time per copy
+    if (sources->hanging_chad > 0 && is_first_scoring_card) extra += 2 * sources->hanging_chad;   // 1.0.1f: retrigger twice
     if (sources->seltzer_active > 0) extra += sources->seltzer_active;
 
     return 1 + extra;

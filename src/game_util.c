@@ -1,73 +1,34 @@
 #include "global.h"
-
-int inner_game_util_joker_type(int index, int starting_index, bool first)
-{
-    if (index == starting_index && !first)
-    {
-        return g_game_state.jokers.jokers[index].type;
-    }
-
-    if (index >= g_game_state.jokers.joker_count || index < 0)
-    {
-        return -1;
-    }
-
-    if (g_game_state.jokers.jokers[index].type == JOKER_TYPE_BLUEPRINT && index < g_game_state.jokers.joker_count - 1)
-    {
-        return inner_game_util_joker_type(index + 1, starting_index, false);
-    }
-
-    if (g_game_state.jokers.jokers[index].type == JOKER_TYPE_BRAINSTORM && index > 0 && g_game_state.jokers.joker_count > 1)
-    {
-        return inner_game_util_joker_type(0, starting_index, false);
-    }
-
-    return g_game_state.jokers.jokers[index].type;
-}
+#include "core/spectral.h"
+#include "core/jokers.h"
+#include "core/blinds.h"
+#include "core/stakes.h"
 
 int game_util_get_joker_type(int index)
 {
-    return inner_game_util_joker_type(index, index, true);
+    int resolved = joker_resolve_copy_index(g_game_state.jokers.jokers, g_game_state.jokers.joker_count, index);
+    if (resolved < 0) return -1;
+    return g_game_state.jokers.jokers[resolved].type;
 }
 
 int game_util_get_real_joker_type(int index)
 {
+    if (index < 0 || index >= g_game_state.jokers.joker_count) return -1;
+    if (g_game_state.jokers.jokers[index].debuffed) return -1;
     return g_game_state.jokers.jokers[index].type;
 }
 
 void game_util_set_joker_param(int index, int value)
 {
+    if (index < 0 || index >= g_game_state.jokers.joker_count) return;
     g_game_state.jokers.jokers[index].param1 = value;
-}
-
-int inner_game_util_get_joker_param(int index, int starting_index, bool first)
-{
-    if (index == starting_index && !first)
-    {
-        return 0;
-    }
-
-    if (index >= g_game_state.jokers.joker_count || index < 0)
-    {
-        return 0;
-    }
-
-    if (g_game_state.jokers.jokers[index].type == JOKER_TYPE_BLUEPRINT && index < g_game_state.jokers.joker_count - 1)
-    {
-        return inner_game_util_get_joker_param(index + 1, starting_index, false);
-    }
-
-    if (g_game_state.jokers.jokers[index].type == JOKER_TYPE_BRAINSTORM && index > 0 && g_game_state.jokers.joker_count > 1)
-    {
-        return inner_game_util_get_joker_param(0, starting_index, false);
-    }
-
-    return g_game_state.jokers.jokers[index].param1;
 }
 
 int game_util_get_joker_param(int index)
 {
-    return inner_game_util_get_joker_param(index, index, true);
+    int resolved = joker_resolve_copy_index(g_game_state.jokers.jokers, g_game_state.jokers.joker_count, index);
+    if (resolved < 0) return 0;
+    return g_game_state.jokers.jokers[resolved].param1;
 }
 
 bool game_util_has_joker_type(int joker_type)
@@ -106,13 +67,7 @@ int game_util_get_real_joker_type_count(int joker_type)
 
 bool game_util_is_card_suit(struct Card *card, int suit)
 {
-    if (card->enhancement == CARD_ENHANCEMENT_STONE) return false;
-    if (card->enhancement == CARD_ENHANCEMENT_WILD) return true;
-    if (game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER))
-    {
-        return (card->suit & 1) == (suit & 1);
-    }
-    return card->suit == suit;
+    return joker_card_is_suit(card, suit, game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER));
 }
 
 int game_util_sort_by_rank_func(const void *a, const void *b)
@@ -260,6 +215,10 @@ char *game_util_get_blind_name(int blind)
 double game_util_get_blind_score(int blind)
 {
     double score = game_get_ante_base_score();
+    if (blind == g_game_state.blind)
+    {
+        return blind_effective_score(&g_game_state, score);
+    }
     struct BlindType *blind_type = &g_game_state.current_blinds[blind];
 
     return score * blind_type->mult;
@@ -272,32 +231,38 @@ bool game_util_is_joker_slot_available()
 
 bool game_util_is_consumable_slot_available()
 {
-    return g_game_state.consumables.item_count < g_game_state.consumable_slots;
+    return joker_cartomancer_can_create(&g_game_state.consumables, g_game_state.consumable_slots);
 }
 
 int game_util_get_joker_buy_price(struct Joker *joker)
 {
-    return shop_joker_buy_price(joker->value, joker->edition, game_util_get_discount_percent());
+    return stake_joker_buy_price(joker, game_util_get_discount_percent());
 }
 
 int game_util_get_joker_sell_price(struct Joker *joker)
 {
-    return shop_joker_sell_price(game_util_get_joker_buy_price(joker), joker->sell_bonus);
+    return stake_joker_sell_price(joker, game_util_get_discount_percent());
 }
 
 int game_util_get_booster_price(struct BoosterPack *booster)
 {
+    int base = 0;
     switch(booster->size)
     {
         case BOOSTER_PACK_SIZE_NORMAL:
-            return 4;
+            base = 4;
+            break;
         case BOOSTER_PACK_SIZE_JUMBO:
-            return 6;
+            base = 6;
+            break;
         case BOOSTER_PACK_SIZE_MEGA:
-            return 8;
+            base = 8;
+            break;
     }
 
-    return 0;
+    int price = joker_astronomer_booster_price(booster->type, base, game_util_has_joker_type(JOKER_TYPE_ASTRONOMER));
+    if (price == 0) return 0;
+    return stake_booster_buy_price(price, game_util_get_discount_percent(), g_game_state.selected_stake, g_game_state.ante);
 }
 
 int game_util_get_first_shop_single_index()
@@ -371,9 +336,6 @@ int game_util_get_new_joker_type(int excluded_joker_types[], int excluded_joker_
     // Uncommon Joker:  25%
     // Rare Joker:       5%
 
-    int possible_jokers[200];
-    int possible_joker_count = 0;
-
     int rarity = JOKER_RARITY_COMMON;
     if (!only_commons)
     {
@@ -383,10 +345,26 @@ int game_util_get_new_joker_type(int excluded_joker_types[], int excluded_joker_
         else if (r < (GAME_CHANCE_COMMON_JOKER + GAME_CHANCE_UNCOMMON_JOKER)) { rarity = JOKER_RARITY_UNCOMMON; }
     }
 
+    return game_util_get_new_joker_type_of_rarity(excluded_joker_types, excluded_joker_types_count, rarity);
+}
+
+int game_util_get_new_joker_type_of_rarity(int excluded_joker_types[], int excluded_joker_types_count, int rarity)
+{
+    if (joker_showman_allows_duplicates(g_game_state.jokers.jokers, g_game_state.jokers.joker_count))
+    {
+        excluded_joker_types_count = 0;
+    }
+
+    int possible_jokers[200];
+    int possible_joker_count = 0;
+
     bool skip = false;
     for (int i = 0; i < JOKER_TYPE_COUNT; i++)
     {
-        if (!g_joker_types[i].enabled) continue;
+        if (challenge_is_banned(challenge_active(), CH_BAN_JOKER, i)) continue;
+        // Legendaries come from The Soul only; their table rows are disabled, so this check is for the rest
+        if (rarity != JOKER_RARITY_LEGENDARY &&
+            !joker_in_shop_pool(&g_game_state, i, g_joker_types[JOKER_TYPE_CAVENDISH].enabled)) continue;
 
         if (g_joker_types[i].rarity == rarity)
         {
@@ -417,13 +395,18 @@ int game_util_get_new_joker_type(int excluded_joker_types[], int excluded_joker_
 
 int game_util_get_new_tarot_type(int excluded_tarot_types[], int excluded_tarot_types_count)
 {
+    if (joker_showman_allows_duplicates(g_game_state.jokers.jokers, g_game_state.jokers.joker_count))
+    {
+        excluded_tarot_types_count = 0;
+    }
+
     int possible_tarot[TAROT_TYPE_COUNT];
     int possible_tarot_count = 0;
 
     bool skip = false;
     for (int i = 0; i < TAROT_TYPE_COUNT; i++)
     {
-        skip = false;
+        skip = challenge_is_banned(challenge_active(), CH_BAN_TAROT, i);
 
         for (int j = 0; j < excluded_tarot_types_count; j++)
         {
@@ -442,7 +425,7 @@ int game_util_get_new_tarot_type(int excluded_tarot_types[], int excluded_tarot_
 
     if (possible_tarot_count == 0)
     {
-        return rng_range(RNG_STREAM_SHOP_TAROT, 0, TAROT_TYPE_COUNT - 1);
+        return TAROT_TYPE_STRENGTH;  // 1.0.1f: default fallback tarot is Strength (was The Fool)
     }
 
     return possible_tarot[rng_range(RNG_STREAM_SHOP_TAROT, 0, possible_tarot_count - 1)];
@@ -450,6 +433,11 @@ int game_util_get_new_tarot_type(int excluded_tarot_types[], int excluded_tarot_
 
 int game_util_get_new_planet_type(int excluded_planet_types[], int excluded_planet_types_count)
 {
+    if (joker_showman_allows_duplicates(g_game_state.jokers.jokers, g_game_state.jokers.joker_count))
+    {
+        excluded_planet_types_count = 0;
+    }
+
     int possible_planet[PLANET_TYPE_COUNT];
     int possible_planet_count = 0;
 
@@ -487,28 +475,95 @@ int game_util_get_new_planet_type(int excluded_planet_types[], int excluded_plan
 
 int game_util_get_planet_buy_price(struct Planet *planet)
 {
-    return 3;
+    int price = joker_astronomer_planet_price(3, game_util_has_joker_type(JOKER_TYPE_ASTRONOMER));
+    if (price == 0) return 0;
+    return shop_apply_discount(price, game_util_get_discount_percent());
 }
 
 int game_util_get_planet_sell_price(struct Planet *planet)
 {
-    return 1;
+    return 1 + planet->sell_bonus;
 }
 
 int game_util_get_tarot_buy_price(struct Tarot *tarot)
 {
-    return 3;
+    return shop_apply_discount(3, game_util_get_discount_percent());
 }
 
 int game_util_get_tarot_sell_price(struct Tarot *tarot)
 {
-    return 1;
+    return 1 + tarot->sell_bonus;
+}
+
+int game_util_get_spectral_buy_price(struct Spectral *spectral)
+{
+    return shop_apply_discount(4, game_util_get_discount_percent());
+}
+
+int game_util_get_spectral_sell_price(struct Spectral *spectral)
+{
+    // cost 4 -> sell floor(4 / 2)
+    return 2 + spectral->sell_bonus;
+}
+
+int game_util_get_card_buy_price(struct Card *card)
+{
+    return voucher_shop_card_buy_price(&g_game_state, card);
+}
+
+int game_util_get_voucher_buy_price()
+{
+    return voucher_buy_price(&g_game_state);
+}
+
+int game_util_get_first_shop_voucher_index()
+{
+    for (int i = 0; i < g_game_state.shop.total_vouchers; i++)
+    {
+        if (g_game_state.shop.vouchers[i].available) return i;
+    }
+
+    return -1;
+}
+
+int game_util_get_shop_item_buy_price(int index)
+{
+    if (index < 0 || index >= g_game_state.shop.total_items) return 0;
+    if (g_game_state.shop.items[index].free_override) return 0;
+
+    switch (g_game_state.shop.items[index].type)
+    {
+        case ITEM_TYPE_JOKER:    return game_util_get_joker_buy_price(&g_game_state.shop.items[index].info.joker);
+        case ITEM_TYPE_PLANET:   return game_util_get_planet_buy_price(&g_game_state.shop.items[index].info.planet);
+        case ITEM_TYPE_TAROT:    return game_util_get_tarot_buy_price(&g_game_state.shop.items[index].info.tarot);
+        case ITEM_TYPE_SPECTRAL: return game_util_get_spectral_buy_price(&g_game_state.shop.items[index].info.spectral);
+        case ITEM_TYPE_CARD:     return game_util_get_card_buy_price(&g_game_state.shop.items[index].info.card);
+    }
+    return 0;
+}
+
+int game_util_get_shop_booster_buy_price(int index)
+{
+    if (index < 0 || index >= g_game_state.shop.total_boosters) return 0;
+    if (g_game_state.shop.boosters[index].free_override) return 0;
+    return game_util_get_booster_price(&g_game_state.shop.boosters[index].booster);
+}
+
+struct DrawObject *game_util_get_consumable_draw(struct ConsumableItem *item)
+{
+    switch (item->type)
+    {
+        case ITEM_TYPE_PLANET: return &item->planet.draw;
+        case ITEM_TYPE_SPECTRAL: return &item->spectral.draw;
+        default: return &item->tarot.draw;
+    }
 }
 
 int game_util_get_reroll_cost()
 {
     if (game_util_get_joker_type_count(JOKER_TYPE_CHAOS_THE_CLOWN) >= (g_game_state.shop.rerolls + 1)) return 0;
-    return g_game_state.shop.rerolls + g_game_state.shop.reroll_cost;
+    int base = g_game_state.shop_d6_active ? 0 : g_game_state.shop.reroll_cost;
+    return MAX(0, g_game_state.shop.rerolls + base);
 }
 
 bool game_util_can_buy(float price)
@@ -642,9 +697,7 @@ bool game_util_has_scoring_cards_rank(int rank)
 
 bool game_util_is_card_face(struct Card *card)
 {
-    if (game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA)) return true;
-    if (card->enhancement == CARD_ENHANCEMENT_STONE) return false;
-    return game_util_is_card_rank(card, CARD_RANK_JACK) || game_util_is_card_rank(card, CARD_RANK_QUEEN) || game_util_is_card_rank(card, CARD_RANK_KING);
+    return joker_card_is_face(card, game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA));
 }
 
 float game_util_get_item_position(int i, int item_count, float start_x, float width, float item_width)
@@ -703,11 +756,21 @@ int random_int(int min, int max)
 
 void game_util_get_new_booster_pack(int *type, int *size)
 {
-    double r = rng_double(RNG_STREAM_BOOSTER, 0.0, g_booster_packs_weights_total);
+    const struct ChallengeDef *ch = challenge_active();
+    double total = g_booster_packs_weights_total;
+    if (ch != NULL)    // challenge: banned pack types leave the weight sum
+    {
+        total = 0.0;
+        for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT; i++)
+            if (!challenge_is_banned(ch, CH_BAN_BOOSTER, i))
+                for (int j = 0; j < BOOSTER_PACK_SIZE_COUNT; j++) total += g_booster_packs_weights[i][j];
+    }
+    double r = rng_double(RNG_STREAM_BOOSTER, 0.0, total);
 
     double t = 0.0;
     for (int i = 0; i < BOOSTER_PACK_TYPE_COUNT; i++)
     {
+        if (challenge_is_banned(ch, CH_BAN_BOOSTER, i)) continue;
         for (int j = 0; j < BOOSTER_PACK_SIZE_COUNT; j++)
         {
             t += g_booster_packs_weights[i][j];
@@ -820,15 +883,32 @@ void game_util_get_joker_hint_value(struct Joker *joker, char *dst)
         }
         case JOKER_TYPE_SQUARE_JOKER:
         case JOKER_TYPE_WEE_JOKER:
-        case JOKER_TYPE_CASTLE:
+        case JOKER_TYPE_LOYALTY_CARD:
         {
             sprintf(dst, "%d", joker_param);
             return;
         }
-        case JOKER_TYPE_RED_CARD:
+        case JOKER_TYPE_CASTLE:
+        {
+            // a hint has one value slot: the suit and the chips share it
+            sprintf(dst, "%s, +%d Chips", g_card_suits[joker->param2], joker_param);
+            return;
+        }
         case JOKER_TYPE_FORTUNE_TELLER:
         {
+            sprintf(dst, "%d", joker_fortune_teller_mult(g_game_state.tarots_used));
+            return;
+        }
+        case JOKER_TYPE_RED_CARD:
+        case JOKER_TYPE_FLASH_CARD:
+        case JOKER_TYPE_TURTLE_BEAN:
+        {
             sprintf(dst, "%d", joker_param);
+            return;
+        }
+        case JOKER_TYPE_THROWBACK:
+        {
+            sprintf(dst, "%g", (float)tag_throwback_mult_x100(g_game_state.skips) / 100.0f);
             return;
         }
         case JOKER_TYPE_CONSTELLATION:
@@ -836,12 +916,12 @@ void game_util_get_joker_hint_value(struct Joker *joker, char *dst)
         case JOKER_TYPE_HOLOGRAM:
         case JOKER_TYPE_OBELISK:
         case JOKER_TYPE_MADNESS:
-        case JOKER_TYPE_THROWBACK:
         case JOKER_TYPE_GLASS_JOKER:
         case JOKER_TYPE_CAMPFIRE:
         case JOKER_TYPE_HIT_THE_ROAD:
         case JOKER_TYPE_CANIO:
         case JOKER_TYPE_YORICK:
+        case JOKER_TYPE_RAMEN:
         {
             // X-mult params are stored x100
             sprintf(dst, "%g", (float)joker_param / 100.0f);
@@ -859,7 +939,7 @@ void game_util_get_joker_hint_value(struct Joker *joker, char *dst)
         }
         case JOKER_TYPE_EROSION:
         {
-            sprintf(dst, "%d", 4 * (52 - g_game_state.full_deck.card_count));
+            sprintf(dst, "%d", joker_erosion_mult(deck_starting_size(g_game_state.selected_deck), g_game_state.full_deck.card_count));
             return;
         }
         case JOKER_TYPE_CLOUD_9:
@@ -940,14 +1020,21 @@ bool game_util_can_tarot_be_used(int type)
 {
     struct TarotType *tarot_type = &g_tarot_types[type];
     if (tarot_type->min_targets > 0 && tarot_type->max_targets && (g_game_state.selected_cards_count < tarot_type->min_targets || g_game_state.selected_cards_count > tarot_type->max_targets)) return false;
-    if (type == TAROT_TYPE_JUDGEMENT && !game_util_has_room_in_jokers()) return false; // TODO: Account for negatives
+    if (type == TAROT_TYPE_JUDGEMENT && !game_util_has_room_in_jokers()) return false;
     if (type == TAROT_TYPE_FOOL && g_game_state.last_used_consumable_item_type == -1) return false;
     return true;
 }
 
+bool game_util_can_spectral_be_used(int type)
+{
+    bool hand_active = (g_game_state.stage == GAME_STAGE_INGAME && g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_PICK_HAND) ||
+                       (g_game_state.stage == GAME_STAGE_SHOP && g_game_state.sub_stage == GAME_SUBSTAGE_SHOP_BOOSTER_HAND);
+    return spectral_can_use(&g_game_state, type, hand_active);
+}
+
 bool game_util_has_room_in_consumables()
 {
-    return g_game_state.consumables.item_count < g_game_state.consumable_slots;
+    return joker_cartomancer_can_create(&g_game_state.consumables, g_game_state.consumable_slots);
 }
 
 bool game_util_has_room_in_jokers()
@@ -1096,31 +1183,37 @@ int game_util_get_hand_size()
     hand_size += game_util_get_real_joker_type_count(JOKER_TYPE_TROUBADOUR) * 2;
     hand_size -= game_util_get_real_joker_type_count(JOKER_TYPE_MERRY_ANDY);
     hand_size -= game_util_get_real_joker_type_count(JOKER_TYPE_STUNTMAN) * 2;
+    hand_size += joker_turtle_bean_hand_size_bonus(g_game_state.jokers.jokers, g_game_state.jokers.joker_count);
+    hand_size += g_game_state.run_hand_size_modifier;
+    hand_size += g_game_state.temp_hand_size_bonus;
+    hand_size -= challenge_hand_size_penalty(challenge_active(), g_game_state.wealth);   // Luxury Tax
+    if (g_game_state.blind_state.manacle_active) hand_size -= 1;
 
     return MAX(1, hand_size);
 }
 
 int game_util_get_shop_joker_edition()
 {
-    if (rng_range(RNG_STREAM_EDITION, 1, 1000) <= 3) return CARD_EDITION_NEGATIVE;
-    if (rng_range(RNG_STREAM_EDITION, 1, 100) == 1) return CARD_EDITION_POLYCHROME;
-    if (rng_range(RNG_STREAM_EDITION, 1, 50) == 3) return CARD_EDITION_HOLOGRAPHIC;
-    if (rng_range(RNG_STREAM_EDITION, 1, 25) == 1) return CARD_EDITION_FOIL;
-
-    return CARD_EDITION_BASE;
+    return voucher_poll_joker_edition(&g_game_state);
 }
 
-int game_util_get_random_booster_card_edition()
+// Standard Pack card (card.lua:1706-1720, poll_edition common_events.lua:2051), vanilla odds:
+//   40% Enhanced (uniform over all 8 enhancements, Stone included), 20% seal (uniform over 4),
+//   edition poll with mod 2*edition_rate and no Negative: Poly 1.2%, Holo 2.8%, Foil 4% at rate 1.
+void game_util_roll_standard_pack_card(int *enhancement, int *edition, int *seal)
 {
-    int r = rng_range(RNG_STREAM_EDITION, 0, 99);
-    if (r < 50) return CARD_EDITION_BASE;
-    else if (r < 50 + 25) return CARD_EDITION_FOIL;
-    else if (r < 50 + 25 + 17) return CARD_EDITION_HOLOGRAPHIC;
-    else return CARD_EDITION_POLYCHROME;
+    double mod = 2.0 * (double)voucher_edition_rate(&g_game_state);
+    double poll = rng_double(RNG_STREAM_EDITION, 0.0, 1.0);
+
+    *enhancement = rng_double(RNG_STREAM_BOOSTER, 0.0, 1.0) > 0.6 ? rng_range(RNG_STREAM_BOOSTER, 1, CARD_ENHANCEMENT_COUNT - 1) : CARD_ENHANCEMENT_NONE;
+    if (poll > 1.0 - 0.006 * mod) *edition = CARD_EDITION_POLYCHROME;
+    else if (poll > 1.0 - 0.02 * mod) *edition = CARD_EDITION_HOLOGRAPHIC;
+    else if (poll > 1.0 - 0.04 * mod) *edition = CARD_EDITION_FOIL;
+    else *edition = CARD_EDITION_BASE;
+    *seal = rng_double(RNG_STREAM_BOOSTER, 0.0, 1.0) > 0.8 ? rng_range(RNG_STREAM_BOOSTER, CARD_SEAL_GOLD, CARD_SEAL_PURPLE) : CARD_SEAL_NONE;
 }
 
 int game_util_get_discount_percent()
 {
-    // Vouchers extend this: Clearance Sale 25%, Liquidation 50%
-    return 0;
+    return voucher_discount_percent(&g_game_state);
 }

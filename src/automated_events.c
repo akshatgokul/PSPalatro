@@ -1,6 +1,9 @@
 // Auto actions
 
 #include "global.h"
+#include "core/spectral.h"
+#include "core/jokers.h"
+#include "core/blinds.h"
 
 float g_current_speedup = 1.0f;
 int g_score_count = 0;
@@ -78,6 +81,7 @@ struct AutomatedEvent
     int params[AUTO_EVENT_MAX_PARAMS];
     struct Planet *planet;
     struct Tarot *tarot;
+    struct Spectral *spectral;  // set instead of `tarot` when a Spectral is used
 
     uint32_t frame_count;
 };
@@ -100,6 +104,12 @@ void automated_event_set_stage(int stage)
     g_automated_event->stage = stage;
 }
 
+// Rich get Richer: running chips never exceed current dollars (vanilla mod_chips)
+static void cap_chips(void)
+{
+    g_game_state.current_base_chips = challenge_cap_chips(challenge_active(), g_game_state.current_base_chips, g_game_state.wealth);
+}
+
 int get_scoring_card_index(int n)
 {
     int count = 0;
@@ -113,6 +123,24 @@ int get_scoring_card_index(int n)
     }
 
     return -1;
+}
+
+void automated_event_clear()
+{
+    g_automated_event_stack_pos = -1;
+    g_automated_event = NULL;
+}
+
+// Scored edition cue (card or joker); vanilla pitches: foil 1.2, holo 1.2*1.58, polychrome 1.2
+static void play_edition_sfx(int edition)
+{
+    switch (edition)
+    {
+        case CARD_EDITION_FOIL:         audio_play_sfx(SFX_FOIL1, 1.2f); break;
+        case CARD_EDITION_HOLOGRAPHIC:  audio_play_sfx(SFX_HOLO, 1.9f); break;
+        case CARD_EDITION_POLYCHROME:   audio_play_sfx(SFX_POLYCHROME, 1.2f); break;
+        default: break;
+    }
 }
 
 bool g_automated_event_leave = false;
@@ -224,6 +252,8 @@ struct DrawObject *aux_automated_event_get_card_draw(int card_index, int card_lo
             return &(g_game_state.played_hand.cards[card_index]->draw);
         case EVENT_CARD_LOCATION_JOKER:
             return &(g_game_state.jokers.jokers[card_index].draw);
+        case EVENT_CARD_LOCATION_CONSUMABLES:
+            return game_util_get_consumable_draw(&g_game_state.consumables.items[card_index]);
     }
     return NULL;
 }
@@ -251,6 +281,7 @@ bool automated_event_add_score()
                 event_add_pop_item(aux_automated_event_get_card_draw(AUTO_EVENT_VAL(SCORE_PARAM_RELATED_JOKER_INDEX), EVENT_CARD_LOCATION_JOKER), VARIABLE_TIME(SCORE_TIMESPAN));
             }
             g_game_state.current_base_chips += AUTO_EVENT_VAL(ADD_SCORE_PARAM_CHIPS);
+            cap_chips();
             event_add_show_number(AUTO_EVENT_VAL(ADD_SCORE_PARAM_CHIPS), AUTO_EVENT_VAL(ADD_SCORE_CARD_INDEX), AUTO_EVENT_VAL(ADD_SCORE_CARD_LOCATION), SCORE_NUMBER_ADD_CHIPS, VARIABLE_TIME(SCORE_TIMESPAN));
             event_add_pop_item(aux_automated_event_get_card_draw(AUTO_EVENT_VAL(ADD_SCORE_CARD_INDEX), AUTO_EVENT_VAL(ADD_SCORE_CARD_LOCATION)), VARIABLE_TIME(SCORE_TIMESPAN));
         }
@@ -339,9 +370,72 @@ bool automated_event_add_score()
 #define SCORE_PARAM_SCORING_CARD_REPEAT     8
 #define SCORE_PARAM_CARD_SETUP_DONE         9
 #define SCORE_PARAM_HAND_SETUP_DONE        10
+#define SCORE_PARAM_OTHER_JOKER_COUNTER    11
+#define SCORE_PARAM_MR_BONES_SAVED         12
 
 // Fill the retrigger source counts (Blueprint/Brainstorm-aware because the
 // joker type resolution follows copies).
+// Per discarded card (core/jokers.c): Castle, Hit the Road, Yorick, Mail-In Rebate
+static void notify_card_discarded(const struct Card *card)
+{
+    bool smeared = game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER);
+    for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+    {
+        struct Joker *j = &g_game_state.jokers.jokers[i];
+        if (joker_on_card_discarded(j, card, smeared))
+        {
+            event_add_pop_joker(i, 20);
+            if (j->type == JOKER_TYPE_CASTLE)
+            {
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_BLUE, "Upgrade!", 20);
+            }
+            else if (j->type == JOKER_TYPE_HIT_THE_ROAD)
+            {
+                char msg[24];
+                snprintf(msg, sizeof(msg), "X%g Mult", (double)j->param1 / 100.0);
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, msg, 20);
+            }
+            else if (j->type == JOKER_TYPE_YORICK)
+            {
+                // card.lua:2776 — the discard that fills the counter says Active!, not the new X mult
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_FILTER, "Active!", 20);
+            }
+        }
+        else if (j->type == JOKER_TYPE_YORICK && !j->debuffed && j->param2 > 0)
+        {
+            char msg[24];
+            snprintf(msg, sizeof(msg), "%d Remaining", j->param2);
+            event_add_show_text_joker(i, SCORE_NUMBER_TEXT_FILTER, msg, 20);
+        }
+        // Mail-In Rebate (balatro_src/card.lua:2738-2747, blueprint_compat = true)
+        if (game_util_get_joker_type(i) == JOKER_TYPE_MAIL_IN_REBATE)
+        {
+            int dollars = joker_mail_in_rebate_dollars(card, game_util_get_joker_param(i));
+            if (dollars > 0)
+            {
+                g_game_state.wealth += dollars;
+                event_add_pop_joker(i, 20);
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_MONEY, "$5", 20);
+            }
+        }
+    }
+}
+
+// Campfire grows for every Joker or consumable sold
+static void notify_card_sold(void)
+{
+    for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+    {
+        if (joker_on_card_sold(&g_game_state.jokers.jokers[i]))
+        {
+            event_add_pop_joker(i, 20);
+            char msg[24];
+            snprintf(msg, sizeof(msg), "X%g Mult", game_util_get_joker_param(i) / 100.0);
+            event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, msg, 20);
+        }
+    }
+}
+
 static void scoring_fill_sources(struct RetriggerSources *sources)
 {
     sources->hack = game_util_get_joker_type_count(JOKER_TYPE_HACK);
@@ -352,10 +446,10 @@ static void scoring_fill_sources(struct RetriggerSources *sources)
     sources->seltzer_active = 0;
     for (int i = 0; i < g_game_state.jokers.joker_count; i++)
     {
-        if (g_game_state.jokers.jokers[i].type == JOKER_TYPE_SELTZER &&
-            g_game_state.jokers.jokers[i].param1 > 0)
+        if (game_util_get_joker_type(i) == JOKER_TYPE_SELTZER &&
+            game_util_get_joker_param(i) > 0)
         {
-            sources->seltzer_active = 1;
+            sources->seltzer_active++;
         }
     }
 }
@@ -369,19 +463,61 @@ bool automated_event_score()
         g_current_speedup = powf(SPEEDUP_STEP, (float)(g_settings.speed - 1));
         g_current_speedup = MAX(g_current_speedup, SPEEDUP_MIN);
         g_score_count = 0;
+        event_reset_score_sounds();
         g_freeze_cards = true;
+        AUTO_EVENT_SET_VAL(SCORE_PARAM_MR_BONES_SAVED, 0)
 
-        // Seltzer: "Retrigger all cards played for the next 10 hands"
+        game_move_selected_cards_to_played_cards();
+
         for (int i = 0; i < g_game_state.jokers.joker_count; i++)
         {
-            if (g_game_state.jokers.jokers[i].type == JOKER_TYPE_SELTZER &&
-                g_game_state.jokers.jokers[i].param1 > 0)
+            joker_loyalty_on_hand_played(&g_game_state.jokers.jokers[i]);
+        }
+
+        // Boss blind press_play triggers (The Hook, Crimson Heart, The Fish, The Tooth,
+        // Pillar played_this_ante, Cerulean Bell clear, flip played cards face up)
+        struct Card *hook_discarded[2] = { NULL, NULL };
+        int hook_count = blind_on_press_play(&g_game_state, hook_discarded);
+        if (hook_count > 0)
+        {
+            // Purple seal & Ramen still trigger on Hook-discarded cards (Burnt Joker does not)
+            for (int k = 0; k < hook_count; k++)
             {
-                g_game_state.jokers.jokers[i].param1--;
+                if (hook_discarded[k] != NULL &&
+                    !hook_discarded[k]->debuffed &&
+                    hook_discarded[k]->seal == CARD_SEAL_PURPLE &&
+                    game_util_has_room_in_consumables())
+                {
+                    event_add_show_text(0, EVENT_CARD_LOCATION_CONSUMABLES, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", 30);
+                    game_add_random_tarot_consumable();
+                }
+            }
+            for (int k = 0; k < hook_count; k++)
+            {
+                if (hook_discarded[k] != NULL) notify_card_discarded(hook_discarded[k]);
+            }
+            for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+            {
+                if (game_util_get_real_joker_type(i) == JOKER_TYPE_RAMEN)
+                {
+                    if (joker_ramen_on_discard(&g_game_state.jokers.jokers[i], hook_count))
+                    {
+                        event_add_show_text_joker(i, SCORE_NUMBER_TEXT_FILTER, "Eaten!", 30);
+                        game_remove_joker(i);
+                        i--;
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                    }
+                    else
+                    {
+                        char msg[24];
+                        snprintf(msg, sizeof(msg), "-X%g Mult", (double)hook_count * 0.01);
+                        event_add_shake_joker(i, 30);
+                        event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, msg, 30);
+                    }
+                }
             }
         }
 
-        game_move_selected_cards_to_played_cards();
         game_set_hand_y(DRAW_HAND_Y_IN_SCORE);
         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, -1, 0, 0, MOVE_TIMESPAN);
         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_PLAYED, -1, 0, 0, MOVE_TIMESPAN);
@@ -392,6 +528,41 @@ bool automated_event_score()
     AUTO_EVENT_STAGE() // Move scoring cards into position
     {
         game_set_scoring_cards_in_played_hand();
+
+        // Boss blind debuff_hand (The Psychic, The Eye, The Mouth, The Arm, The Ox)
+        bool hand_debuffed = blind_debuff_hand(&g_game_state,
+                                               g_game_state.current_poker_hand,
+                                               g_game_state.played_hand.card_count,
+                                               g_planet_types,
+                                               false);
+        if (hand_debuffed)
+        {
+            g_game_state.current_base_chips = 0;
+            g_game_state.current_base_mult = 0;
+            // Matador still pays $8 on a debuffed hand that triggered the Boss Blind
+            int matador_pay = joker_matador_dollars(g_game_state.blind_state.triggered);
+            if (matador_pay > 0)
+            {
+                for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+                {
+                    if (game_util_get_joker_type(i) == JOKER_TYPE_MATADOR)
+                    {
+                        g_game_state.wealth += matador_pay;
+                        event_add_pop_joker(i, VARIABLE_TIME(SCORE_TIMESPAN));
+                        event_add_show_number_joker((double)matador_pay, i, SCORE_NUMBER_ADD_MONEY, VARIABLE_TIME(SCORE_TIMESPAN));
+                    }
+                }
+            }
+            AUTO_EVENT_GO_TO_STAGE(DISCARD_DEALT_HAND)
+        }
+
+        // Refresh base chips/mult in case The Arm lowered this hand's level,
+        // then apply The Flint (halve base chips and mult)
+        g_game_state.current_base_chips = g_game_state.poker_hand_base_chips[g_game_state.current_poker_hand];
+        g_game_state.current_base_mult = g_game_state.poker_hand_base_mult[g_game_state.current_poker_hand];
+        blind_modify_hand(&g_game_state, &g_game_state.current_base_chips, &g_game_state.current_base_mult);
+        cap_chips();
+
         if (g_game_state.current_poker_hand == GAME_POKER_HAND_FIVE_OF_A_KIND) g_game_state.five_of_a_kind_enabled = true;
         if (g_game_state.current_poker_hand == GAME_POKER_HAND_FLUSH_FIVE) g_game_state.flush_five_enabled = true;
         if (g_game_state.current_poker_hand == GAME_POKER_HAND_FLUSH_HOUSE) g_game_state.flush_house_enabled = true;
@@ -419,7 +590,9 @@ bool automated_event_score()
             {
                 if (g_game_state.played_hand.card_count == 1 && g_game_state.hands_played_in_round == 0)
                 {
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "Copied!", VARIABLE_TIME(SCORE_TIMESPAN));
                     struct Card *card = game_set_new_card();
                     if (card != NULL)
                     {
@@ -427,8 +600,8 @@ bool automated_event_score()
                         card->selected = false;
                         game_add_card_to_full_deck(card);
                         game_add_card_to_hand(card);
-                        card->draw.x = card->draw.initial_x = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.x;
-                        card->draw.y = card->draw.initial_y = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.y;
+                        card->draw.x = card->draw.initial_x = g_game_state.jokers.jokers[j_idx].draw.x;
+                        card->draw.y = card->draw.initial_y = g_game_state.jokers.jokers[j_idx].draw.y;
                         game_sort_hand();
                         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, -1, 0, 0, 10);
                     }
@@ -438,42 +611,40 @@ bool automated_event_score()
             }
             case JOKER_TYPE_VAGABOND:
             {
-                if (g_game_state.wealth <= 4)
+                if (g_game_state.wealth <= 4 && game_util_has_room_in_consumables())
                 {
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
-                    if (game_util_has_room_in_consumables())
-                    {
-                        int excluded_tarots[100];
-                        int excluded_tarots_count = 0;
-                        for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
-                        int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
-                        g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
-                        game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
-                        game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
-                        g_game_state.consumables.item_count++;
-                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
-                    }
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", VARIABLE_TIME(SCORE_TIMESPAN));
+                    int excluded_tarots[100];
+                    int excluded_tarots_count = 0;
+                    for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
+                    int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
+                    g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
+                    game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
+                    game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
+                    g_game_state.consumables.item_count++;
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
             }
             case JOKER_TYPE_SUPERPOSITION:
             {
-                if (g_game_state.current_poker_hand == GAME_POKER_HAND_STRAIGHT && game_util_has_scoring_cards_rank(CARD_RANK_ACE))
+                if (g_game_state.current_poker_hand == GAME_POKER_HAND_STRAIGHT && game_util_has_scoring_cards_rank(CARD_RANK_ACE) && game_util_has_room_in_consumables())
                 {
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
-                    if (game_util_has_room_in_consumables())
-                    {
-                        int excluded_tarots[100];
-                        int excluded_tarots_count = 0;
-                        for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
-                        int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
-                        g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
-                        game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
-                        game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
-                        g_game_state.consumables.item_count++;
-                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
-                    }
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", VARIABLE_TIME(SCORE_TIMESPAN));
+                    int excluded_tarots[100];
+                    int excluded_tarots_count = 0;
+                    for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
+                    int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
+                    g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
+                    game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
+                    game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
+                    g_game_state.consumables.item_count++;
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
@@ -482,7 +653,9 @@ bool automated_event_score()
             {
                 if (game_util_chance_occurs(1, 4))
                 {
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Level Up!", VARIABLE_TIME(SCORE_TIMESPAN));
                     int planet_type = game_util_get_planet_type_of_poker_hand(g_game_state.current_poker_hand);
                     g_game_state.poker_hand_base_chips[g_game_state.current_poker_hand] += g_planet_types[planet_type].chips;
                     g_game_state.poker_hand_base_mult[g_game_state.current_poker_hand] += g_planet_types[planet_type].mult;
@@ -511,30 +684,34 @@ bool automated_event_score()
             {
                 if (game_util_played_hand_contains_two_pair())
                 {
-                    int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD));
-                    game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), param + 1);
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    int param = game_util_get_joker_param(j_idx);
+                    game_util_set_joker_param(j_idx, param + 1);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
             }
             case JOKER_TYPE_RIDE_THE_BUS:
             {
+                int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
                 if (game_util_played_hand_contains_scoring_face())
                 {
-                    int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD));
+                    int param = game_util_get_joker_param(j_idx);
                     if (param > 0)
                     {
-                        game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), 0);
-                        event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                        game_util_set_joker_param(j_idx, 0);
+                        event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Reset", VARIABLE_TIME(SCORE_TIMESPAN));
                         AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                     }
                 }
                 else
                 {
-                    int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD));
-                    game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), param + 1);
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                    int param = game_util_get_joker_param(j_idx);
+                    game_util_set_joker_param(j_idx, param + 1);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
@@ -550,22 +727,67 @@ bool automated_event_score()
                         g_game_state.played_hand.cards[i]->enhancement = CARD_ENHANCEMENT_GOLD;
                         event_add_pop_item(&(g_game_state.played_hand.cards[i]->draw), VARIABLE_TIME(30));
                         used = true;
-
-                        g_joker_types[JOKER_TYPE_GOLDEN_TICKET].enabled = true;
                     }
                 }
                 if (used)
                 {
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_MONEY, "Gold", VARIABLE_TIME(SCORE_TIMESPAN));
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
             }
             case JOKER_TYPE_GREEN_JOKER:
             {
-                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD));
-                game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), param + 1);
-                event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), 30);
+                int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                int param = game_util_get_joker_param(j_idx);
+                game_util_set_joker_param(j_idx, param + 1);
+                event_add_pop_joker(j_idx, 30);
+                event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "+1 Mult", VARIABLE_TIME(SCORE_TIMESPAN));
+                break;
+            }
+            case JOKER_TYPE_VAMPIRE:
+            case JOKER_TYPE_OBELISK:
+            case JOKER_TYPE_RUNNER:
+            case JOKER_TYPE_SQUARE_JOKER:
+            {
+                // core/jokers.c: Vampire, Obelisk, Runner and Square Joker grow before the hand scores
+                int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                struct Joker *jk = &g_game_state.jokers.jokers[j_idx];
+                struct Card *vamp_scoring[5];
+                int vamp_count = 0;
+                for (int sc = 0; sc < g_game_state.played_hand.card_count && vamp_count < 5; sc++)
+                {
+                    // 1.0.1f: Vampire only strips scoring cards
+                    if (g_game_state.played_hand.cards[sc]->selected)
+                        vamp_scoring[vamp_count++] = g_game_state.played_hand.cards[sc];
+                }
+                bool vamp = (jk->type == JOKER_TYPE_VAMPIRE);
+                if (joker_on_hand_before(jk,
+                                         vamp ? vamp_scoring : g_game_state.played_hand.cards,
+                                         vamp ? vamp_count : g_game_state.played_hand.card_count,
+                                         game_util_played_hand_contains_straight(),
+                                         g_game_state.stats.poker_hands_played,
+                                         g_game_state.current_poker_hand))
+                {
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    if (jk->type == JOKER_TYPE_RUNNER || jk->type == JOKER_TYPE_SQUARE_JOKER)
+                    {
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
+                    }
+                    else if (jk->type == JOKER_TYPE_VAMPIRE)
+                    {
+                        char msg[24];
+                        snprintf(msg, sizeof(msg), "X%g Mult", (double)jk->param1 / 100.0);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, msg, VARIABLE_TIME(SCORE_TIMESPAN));
+                    }
+                    else if (jk->type == JOKER_TYPE_OBELISK && jk->param1 <= 100)
+                    {
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Reset", VARIABLE_TIME(SCORE_TIMESPAN));
+                    }
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
+                }
                 break;
             }
         }
@@ -587,10 +809,20 @@ bool automated_event_score()
     AUTO_EVENT_NAMED_STAGE(SCORE_CARD_SETUP) // Per-card retrigger computation
     {
         g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD] = get_scoring_card_index(g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]);
+        struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
+
+        // Debuffed card: triggers Boss Blind (for Matador) and scores nothing
+        if (card->debuffed)
+        {
+            g_game_state.blind_state.triggered = true;
+            event_add_show_text(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, SCORE_NUMBER_TEXT_RED, "Debuffed", VARIABLE_TIME(SCORE_TIMESPAN));
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
+            g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] = 1;
+            AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD)
+        }
 
         if (g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] == 0)
         {
-            struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
             struct RetriggerSources sources;
             scoring_fill_sources(&sources);
 
@@ -640,6 +872,7 @@ bool automated_event_score()
                             {
                                 g_game_state.jokers.jokers[i].param1 += 25;
                                 event_add_pop_joker(i, VARIABLE_TIME(30));
+                                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
                             }
                         }
                         AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, (has_mult ? 20 : 0), 0, (has_money ? 20 : 0), AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, -1)
@@ -653,12 +886,14 @@ bool automated_event_score()
         // Gold seal: +$3 when the card scores
         if (g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->seal == CARD_SEAL_GOLD)
         {
+            audio_play_sfx(SFX_GOLD_SEAL, 1.2f);
             AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 3, g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD], EVENT_CARD_LOCATION_PLAYED, -1)
         }
     }
 
     AUTO_EVENT_STAGE() // Editions
     {
+        play_edition_sfx(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->edition);
         switch (g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->edition)
         {
             case CARD_EDITION_FOIL:
@@ -704,26 +939,23 @@ bool automated_event_score()
                 }
                 break;
             case JOKER_TYPE_8_BALL:
-                if (game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_8))
+                if (game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_8) &&
+                    game_util_has_room_in_consumables() &&
+                    game_util_chance_occurs(1, 4))
                 {
-                    if (game_util_chance_occurs(1, 4))
-                    {
-                        event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
-                        if (game_util_has_room_in_consumables())
-                        {
-                            int excluded_tarots[100];
-                            int excluded_tarots_count = 0;
-                            for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
-                            int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
-                            g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
-                            game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
-                            game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
-                            g_game_state.consumables.item_count++;
-                            event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
-                        }
-                        AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
-                        // TODO: add text "+1 Tarot" to joker
-                    }
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", VARIABLE_TIME(SCORE_TIMESPAN));
+                    int excluded_tarots[100];
+                    int excluded_tarots_count = 0;
+                    for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
+                    int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
+                    g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
+                    game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
+                    game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
+                    g_game_state.consumables.item_count++;
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
             case JOKER_TYPE_FIBONACCI:
@@ -782,6 +1014,7 @@ bool automated_event_score()
                     struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
                     card->extra_chips += 5;
                     event_add_pop_joker(g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], VARIABLE_TIME(SCORE_TIMESPAN));
+                    event_add_show_text(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, SCORE_NUMBER_TEXT_BLUE, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
                 }
                 break;
@@ -793,6 +1026,13 @@ bool automated_event_score()
                 }
                 break;
             }
+            case JOKER_TYPE_TRIBOULET:
+                if (game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_KING) ||
+                    game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_QUEEN))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 200, 0, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD))
+                }
+                break;
             // SOCK_AND_BUSKIN / HANGING_CHAD retriggers: see core/scoring.c
             case JOKER_TYPE_WALKIE_TALKIE:
                 if (game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_10) ||
@@ -848,6 +1088,18 @@ bool automated_event_score()
                 }
                 break;
             }
+            case JOKER_TYPE_WEE_JOKER:
+                // grows on its own slot only, so a Blueprint/Brainstorm copy (also a WEE_JOKER here) must not
+                if (game_util_get_real_joker_type(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)) == JOKER_TYPE_WEE_JOKER &&
+                    joker_on_card_scored(&g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)],
+                                         g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]))
+                {
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
+                }
+                break;
             default:
                 break;
         }
@@ -899,8 +1151,12 @@ bool automated_event_score()
         else if (g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] == 0)
         {
             struct Card *card = g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)];
-            bool has_held_effect = card->enhancement == CARD_ENHANCEMENT_STEEL ||
-                (game_util_get_joker_type_count(JOKER_TYPE_BARON) > 0 && card->rank == CARD_RANK_KING);
+            bool pareidolia = game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA);
+            bool has_held_effect = !card->debuffed && (
+                card->enhancement == CARD_ENHANCEMENT_STEEL ||
+                (game_util_get_joker_type_count(JOKER_TYPE_BARON) > 0 && game_util_is_card_rank(card, CARD_RANK_KING)) ||
+                (game_util_get_joker_type_count(JOKER_TYPE_SHOOT_THE_MOON) > 0 && game_util_is_card_rank(card, CARD_RANK_QUEEN)) ||
+                (game_util_get_joker_type_count(JOKER_TYPE_RESERVED_PARKING) > 0 && joker_reserved_parking_eligible(card, pareidolia)));
 
             g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
             if (has_held_effect)
@@ -924,7 +1180,13 @@ bool automated_event_score()
 
         g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 0;
 
-        if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->enhancement == CARD_ENHANCEMENT_STEEL)
+        struct Card *held_card = g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]];
+        if (held_card->debuffed)
+        {
+            AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD_HAND)
+        }
+
+        if (held_card->enhancement == CARD_ENHANCEMENT_STEEL)
         {
             AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 150, 0, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, -1)
             g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 1;
@@ -938,14 +1200,32 @@ bool automated_event_score()
             AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD_HAND)
         }
 
+        struct Card *held_card = g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]];
         switch(game_util_get_joker_type(g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]))
         {
             // MIME retriggers are precomputed per card in SCORE_HAND_SETUP
+            case JOKER_TYPE_SHOOT_THE_MOON:
+            {
+                if (game_util_is_card_rank(held_card, CARD_RANK_QUEEN))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 13, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, AUTO_EVENT_VAL(SCORE_PARAM_HAND_JOKER_COUNTER))
+                }
+                break;
+            }
             case JOKER_TYPE_BARON:
             {
-                if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->rank == CARD_RANK_KING)
+                if (game_util_is_card_rank(held_card, CARD_RANK_KING))
                 {
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 150, 0, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, AUTO_EVENT_VAL(SCORE_PARAM_HAND_JOKER_COUNTER))
+                }
+                break;
+            }
+            case JOKER_TYPE_RESERVED_PARKING:
+            {
+                if (joker_reserved_parking_eligible(held_card, game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA)) &&
+                    game_util_chance_occurs(1, 2))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 1, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, AUTO_EVENT_VAL(SCORE_PARAM_HAND_JOKER_COUNTER))
                 }
                 break;
             }
@@ -985,19 +1265,8 @@ bool automated_event_score()
     {
         if (g_automated_event->params[SCORE_PARAM_FINAL_JOKER_COUNTER] == g_game_state.jokers.joker_count)
         {
-            if (g_game_state.score + g_game_state.current_base_chips * g_game_state.current_base_mult < game_get_current_blind_score())
-            {
-                // Round not won: glass cards still shatter on every played hand
-                AUTO_EVENT_SET_VAL(SCORE_PARAM_SCORING_CARD_COUNTER, 0)
-                AUTO_EVENT_GO_TO_STAGE(CHECK_GLASS_CARDS)
-            }
-            else
-            {
-                g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] = 0;
-                g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
-                g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
-                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2_SETUP)
-            }
+            AUTO_EVENT_SET_VAL(SCORE_PARAM_OTHER_JOKER_COUNTER, 0)
+            AUTO_EVENT_GO_TO_STAGE(SCORE_OBSERVATORY)
         }
 
         switch (game_util_get_joker_type(g_automated_event->params[SCORE_PARAM_FINAL_JOKER_COUNTER]))
@@ -1065,6 +1334,49 @@ bool automated_event_score()
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 80, 0, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
                 }
                 break;
+            case JOKER_TYPE_BLACKBOARD:
+                if (joker_blackboard_active(g_game_state.hand.cards, g_game_state.hand.card_count, game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER)))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 300, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            case JOKER_TYPE_FLOWERPOT:
+            case JOKER_TYPE_SEEING_DOUBLE:
+            {
+                struct Card *scoring[MAX_CARDS];
+                int scoring_count = 0;
+                for (int i = 0; i < g_game_state.played_hand.card_count; i++)
+                {
+                    if (g_game_state.played_hand.cards[i]->selected) scoring[scoring_count++] = g_game_state.played_hand.cards[i];
+                }
+                bool smeared = game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER);
+                bool flower_pot = game_util_get_joker_type(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER)) == JOKER_TYPE_FLOWERPOT;
+                if (flower_pot ? joker_flower_pot_active(scoring, scoring_count, smeared) : joker_seeing_double_active(scoring, scoring_count, smeared))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, flower_pot ? 300 : 200, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_BOOTSTRAPS:
+            {
+                int mult = joker_bootstraps_mult(g_game_state.wealth);
+                if (mult > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, mult, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_SEANCE:
+                // "If poker hand is a Straight Flush, create a random Spectral card"
+                if (g_game_state.current_poker_hand == GAME_POKER_HAND_STRAIGHT_FLUSH && game_util_has_room_in_consumables())
+                {
+                    int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER);
+                    event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_SPECTRAL, "+1 Spectral", VARIABLE_TIME(SCORE_TIMESPAN));
+                    game_add_random_spectral_consumable();
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
+                }
+                break;
             case JOKER_TYPE_HALF_JOKER:
                 if(g_game_state.played_hand.card_count <= 3)
                 {
@@ -1123,7 +1435,7 @@ bool automated_event_score()
             }
             case JOKER_TYPE_CEREMONIAL_DAGGER:
             {
-                int mult = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER)].param1;
+                int mult = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
                 if (mult > 0)
                 {
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, mult, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
@@ -1153,6 +1465,71 @@ bool automated_event_score()
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, g_game_state.stats.poker_hands_played[g_game_state.current_poker_hand], 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
                 break;
             }
+            case JOKER_TYPE_STEEL_JOKER:
+            {
+                // balatro_src/game.lua:400: X0.2 Mult per Steel Card in the full deck
+                int steel = joker_count_enhanced(&g_game_state.full_deck, CARD_ENHANCEMENT_STEEL);
+                if (steel > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 100 + 20 * steel, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_STONE_JOKER:
+            {
+                // 1.0.1: +25 Chips per Stone Card in the full deck
+                int stones = joker_count_enhanced(&g_game_state.full_deck, CARD_ENHANCEMENT_STONE);
+                if (stones > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 25 * stones, 0, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_GLASS_JOKER:
+            case JOKER_TYPE_CONSTELLATION:
+            case JOKER_TYPE_VAMPIRE:
+            case JOKER_TYPE_HOLOGRAM:
+            case JOKER_TYPE_OBELISK:
+            case JOKER_TYPE_CAMPFIRE:
+            case JOKER_TYPE_HIT_THE_ROAD:
+            case JOKER_TYPE_CANIO:
+            case JOKER_TYPE_YORICK:
+            {
+                // X-mult stored x100, starts at X1; the hooks in core/jokers.c grow it
+                int xmult = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                if (xmult > 100)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, xmult, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_RUNNER:
+            case JOKER_TYPE_SQUARE_JOKER:
+            case JOKER_TYPE_WEE_JOKER:
+            case JOKER_TYPE_CASTLE:
+            {
+                int chips = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                if (chips > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, chips, 0, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_EROSION:
+            {
+                int mult = joker_erosion_mult(deck_starting_size(g_game_state.selected_deck), g_game_state.full_deck.card_count);
+                if (mult > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, mult, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_LOYALTY_CARD:
+                if (joker_loyalty_active(game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER))))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 400, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
             case JOKER_TYPE_BULL:
             {
                 if (g_game_state.wealth > 0)
@@ -1263,6 +1640,15 @@ bool automated_event_score()
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 250, 0, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
                 break;
             }
+            case JOKER_TYPE_FORTUNE_TELLER:
+            {
+                int mult = joker_fortune_teller_mult(g_game_state.tarots_used);
+                if (mult > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, mult, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
             case JOKER_TYPE_LUCKY_CAT:
             {
                 int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
@@ -1281,6 +1667,59 @@ bool automated_event_score()
                 }
                 break;
             }
+            case JOKER_TYPE_CARD_SHARP:
+            {
+                if (joker_card_sharp_active(g_game_state.poker_hands_played_this_round[g_game_state.current_poker_hand]))
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 300, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_FLASH_CARD:
+            {
+                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                if (param > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, param, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_RAMEN:
+            {
+                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                if (param > 100)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, param, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_MATADOR:
+            {
+                int dollars = joker_matador_dollars(g_game_state.blind_state.triggered);
+                if (dollars > 0)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, dollars, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_THROWBACK:
+            {
+                int mult_x100 = tag_throwback_mult_x100(g_game_state.skips);
+                if (mult_x100 > 100)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, mult_x100, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
+            case JOKER_TYPE_MADNESS:
+            {
+                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                if (param > 100)
+                {
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, param, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -1288,26 +1727,94 @@ bool automated_event_score()
 
     AUTO_EVENT_STAGE() // Joker Editions
     {
-        switch (g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER)].edition)
+        int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER);
+        AUTO_EVENT_SET_VAL(SCORE_PARAM_OTHER_JOKER_COUNTER, 0)
+        if (!g_game_state.jokers.jokers[j_idx].debuffed)
         {
-            case CARD_EDITION_FOIL:
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 50, 0, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
-                break;
-            case CARD_EDITION_HOLOGRAPHIC:
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 10, 0, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
-                break;
-            case CARD_EDITION_POLYCHROME:
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 150, 0, AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
-                break;
-            default:
-                break;
+            play_edition_sfx(g_game_state.jokers.jokers[j_idx].edition);
+            switch (g_game_state.jokers.jokers[j_idx].edition)
+            {
+                case CARD_EDITION_FOIL:
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 50, 0, 0, 0, j_idx, EVENT_CARD_LOCATION_JOKER, -1)
+                    break;
+                case CARD_EDITION_HOLOGRAPHIC:
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 10, 0, 0, j_idx, EVENT_CARD_LOCATION_JOKER, -1)
+                    break;
+                case CARD_EDITION_POLYCHROME:
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 150, 0, j_idx, EVENT_CARD_LOCATION_JOKER, -1)
+                    break;
+                default:
+                    break;
+            }
         }
+    }
+
+    AUTO_EVENT_NAMED_STAGE(SCORE_OTHER_JOKERS) // Baseball Card (other_joker pass, vanilla order)
+    {
+        int target_idx = AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER);
+        int other_idx = AUTO_EVENT_VAL(SCORE_PARAM_OTHER_JOKER_COUNTER);
+        if (g_joker_types[g_game_state.jokers.jokers[target_idx].type].rarity != JOKER_RARITY_UNCOMMON ||
+            other_idx >= g_game_state.jokers.joker_count)
+        {
+            AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_JOKER)
+        }
+
+        if (other_idx != target_idx &&
+            game_util_get_joker_type(other_idx) == JOKER_TYPE_BASEBALL_CARD)
+        {
+            AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 150, 0, target_idx, EVENT_CARD_LOCATION_JOKER, other_idx)
+        }
+    }
+
+    AUTO_EVENT_STAGE()
+    {
+        AUTO_EVENT_INC(SCORE_PARAM_OTHER_JOKER_COUNTER)
+        AUTO_EVENT_GO_TO_STAGE(SCORE_OTHER_JOKERS)
     }
 
     AUTO_EVENT_NAMED_STAGE(SCORE_NEXT_JOKER) // Go to next Joker
     {
         g_automated_event->params[SCORE_PARAM_FINAL_JOKER_COUNTER]++;
         AUTO_EVENT_GO_TO_STAGE(SCORE_JOKERS)
+    }
+
+    // Observatory voucher: each held Planet matching the played hand gives X1.5 Mult
+    AUTO_EVENT_NAMED_STAGE(SCORE_OBSERVATORY)
+    {
+        int c_idx = AUTO_EVENT_VAL(SCORE_PARAM_OTHER_JOKER_COUNTER);
+        if (c_idx >= g_game_state.consumables.item_count)
+        {
+            // Plasma Deck balances Chips and Mult after all scoring modifiers
+            deck_plasma_balance(&g_game_state, &g_game_state.current_base_chips, &g_game_state.current_base_mult);
+            cap_chips();
+
+            if (g_game_state.score + g_game_state.current_base_chips * g_game_state.current_base_mult < game_get_current_blind_score())
+            {
+                AUTO_EVENT_SET_VAL(SCORE_PARAM_SCORING_CARD_COUNTER, 0)
+                AUTO_EVENT_GO_TO_STAGE(CHECK_GLASS_CARDS)
+            }
+            else
+            {
+                g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] = 0;
+                g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
+                g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
+                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2_SETUP)
+            }
+        }
+
+        if (voucher_observatory_matches(&g_game_state, c_idx, g_game_state.current_poker_hand))
+        {
+            g_game_state.current_base_mult *= 1.5;
+            event_add_pop_item(game_util_get_consumable_draw(&g_game_state.consumables.items[c_idx]), VARIABLE_TIME(SCORE_TIMESPAN));
+            event_add_show_text(c_idx, EVENT_CARD_LOCATION_CONSUMABLES, SCORE_NUMBER_TEXT_RED, "X1.5 Mult", VARIABLE_TIME(SCORE_TIMESPAN));
+            AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
+        }
+    }
+
+    AUTO_EVENT_STAGE()
+    {
+        AUTO_EVENT_INC(SCORE_PARAM_OTHER_JOKER_COUNTER)
+        AUTO_EVENT_GO_TO_STAGE(SCORE_OBSERVATORY)
     }
 
     // ***************************************
@@ -1324,8 +1831,8 @@ bool automated_event_score()
         else if (g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] == 0)
         {
             struct Card *card = g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)];
-            // end-of-round held effects: Gold card $3, Blue seal planet
-            bool has_held_effect = card->enhancement == CARD_ENHANCEMENT_GOLD || card->seal == CARD_SEAL_BLUE;
+            // end-of-round held effects: Gold card $3, Blue seal planet (skip if debuffed)
+            bool has_held_effect = !card->debuffed && (card->enhancement == CARD_ENHANCEMENT_GOLD || card->seal == CARD_SEAL_BLUE);
 
             g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
             if (has_held_effect)
@@ -1349,8 +1856,14 @@ bool automated_event_score()
 
         g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 0;
 
+        struct Card *held_card = g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]];
+        if (held_card->debuffed)
+        {
+            AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD_HAND_2)
+        }
+
         // Gold enhancement: +$3 held at end of round
-        if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->enhancement == CARD_ENHANCEMENT_GOLD)
+        if (held_card->enhancement == CARD_ENHANCEMENT_GOLD)
         {
             AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 3, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, -1)
             g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 1;
@@ -1358,7 +1871,7 @@ bool automated_event_score()
 
         // Blue seal: create the Planet of the final played poker hand
         // (1.0.1 behavior; requires a free consumable slot)
-        if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->seal == CARD_SEAL_BLUE &&
+        if (held_card->seal == CARD_SEAL_BLUE &&
             game_util_has_room_in_consumables())
         {
             int planet = game_util_get_planet_type_of_poker_hand(g_game_state.current_poker_hand);
@@ -1370,6 +1883,7 @@ bool automated_event_score()
                 g_game_state.consumables.item_count++;
                 event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
                 event_add_shake_item(&(g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
+                event_add_show_text(AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, SCORE_NUMBER_TEXT_PLANET, "+1 Planet", VARIABLE_TIME(SCORE_TIMESPAN));
                 g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 1;
             }
         }
@@ -1396,18 +1910,49 @@ bool automated_event_score()
     }
 
     // ********************
-    //  Check glass cards
+    //  Check glass cards & Sixth Sense
     // ********************
 
     AUTO_EVENT_NAMED_STAGE(CHECK_GLASS_CARDS)
     {
+        // Sixth Sense: if first hand of round is a single 6, destroy it and create a Spectral
+        if (g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER] == 0 &&
+            game_util_get_real_joker_type_count(JOKER_TYPE_SIXTH_SENSE) > 0 &&
+            joker_sixth_sense_triggers(g_game_state.hands_played_in_round,
+                                       g_game_state.played_hand.cards,
+                                       g_game_state.played_hand.card_count))
+        {
+            for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+            {
+                if (game_util_get_real_joker_type(i) == JOKER_TYPE_SIXTH_SENSE)
+                {
+                    event_add_pop_joker(i, VARIABLE_TIME(SCORE_TIMESPAN));
+                    if (game_util_has_room_in_consumables())
+                    {
+                        event_add_show_text_joker(i, SCORE_NUMBER_TEXT_SPECTRAL, "+1 Spectral", VARIABLE_TIME(SCORE_TIMESPAN));
+                        game_add_random_spectral_consumable();
+                    }
+                    break;
+                }
+            }
+            game_remove_card_from_full_deck(g_game_state.played_hand.cards[0]);
+            game_remove_card_from_played_hand(0);
+            AUTO_EVENT_GO_TO_STAGE(DISCARD_DEALT_HAND)
+        }
+
+        if (g_game_state.scoring_card_count <= 0)
+        {
+            AUTO_EVENT_GO_TO_STAGE(DISCARD_DEALT_HAND)
+        }
+
         g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD] = get_scoring_card_index(g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]);
 
-        if (g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->enhancement == CARD_ENHANCEMENT_GLASS)
+        struct Card *sc = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
+        if (!sc->debuffed && sc->enhancement == CARD_ENHANCEMENT_GLASS)
         {
             if (game_util_chance_occurs(1, 4))
             {
-                game_remove_card_from_full_deck(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]);
+                game_remove_card_from_full_deck(sc);   // also grows Glass Joker / Caino
                 game_remove_card_from_played_hand(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD));
                 g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]--;
             }
@@ -1421,6 +1966,11 @@ bool automated_event_score()
         {
             AUTO_EVENT_GO_TO_STAGE(CHECK_GLASS_CARDS)
         }
+        // Double or Nothing: every scored card stays debuffed for the rest of the run
+        if (challenge_debuff_played_cards(challenge_active()))
+            for (int i = 0; i < g_game_state.played_hand.card_count; i++)
+                if (g_game_state.played_hand.cards[i]->selected)
+                    g_game_state.played_hand.cards[i]->perma_debuff = g_game_state.played_hand.cards[i]->debuffed = true;
     }
 
     // ********************
@@ -1471,20 +2021,35 @@ bool automated_event_score()
         switch (game_util_get_real_joker_type(g_automated_event->params[SCORE_PARAM_FINAL_JOKER_COUNTER]))
         {
             case JOKER_TYPE_ICE_CREAM:
+            case JOKER_TYPE_SELTZER:
             {
-                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                int idx = AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER);
+                int jtype = g_game_state.jokers.jokers[idx].type;
+                int param = g_game_state.jokers.jokers[idx].param1;
                 if (param > 0)
                 {
-                    game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), param - 1);
+                    game_util_set_joker_param(idx, param - 1);
                     if (param - 1 == 0)
                     {
-                        game_remove_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                        event_add_show_text_joker(idx, jtype == JOKER_TYPE_ICE_CREAM ? SCORE_NUMBER_TEXT_BLUE : SCORE_NUMBER_TEXT_FILTER,
+                                                  jtype == JOKER_TYPE_ICE_CREAM ? "Melted!" : "Drank!", SCORE_TIMESPAN);
+                        game_remove_joker(idx);
                         AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
                         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
                     }
                     else
                     {
-                        event_add_shake_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
+                        event_add_shake_joker(idx, SCORE_TIMESPAN);
+                        if (jtype == JOKER_TYPE_ICE_CREAM)
+                        {
+                            event_add_show_text_joker(idx, SCORE_NUMBER_TEXT_BLUE, "-5", SCORE_TIMESPAN);
+                        }
+                        else
+                        {
+                            char msg[24];
+                            snprintf(msg, sizeof(msg), "%d Remaining", param - 1);
+                            event_add_show_text_joker(idx, SCORE_NUMBER_TEXT_FILTER, msg, SCORE_TIMESPAN);
+                        }
                     }
                 }
                 break;
@@ -1501,16 +2066,37 @@ bool automated_event_score()
     AUTO_EVENT_NAMED_STAGE(SCORE_CHECK_IF_END_ROUND)
     {
         g_game_state.hands_played_in_round++;
+        g_game_state.stats.hands_played_total++;
         AUTO_EVENT_SET_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER, 0)
         if (g_game_state.current_hands > 0 && g_game_state.score < game_get_current_blind_score())
         {
-            if (game_util_get_hand_size() - g_game_state.hand.card_count > 0)
+            int to_draw = blind_draw_count(&g_game_state, game_util_get_hand_size());
+            if (to_draw > 0)
             {
-                AUTO_EVENT_EXIT_AND_CALL(AUTOMATED_EVENT_DRAW, 1, game_util_get_hand_size() - g_game_state.hand.card_count);
+                AUTO_EVENT_EXIT_AND_CALL(AUTOMATED_EVENT_DRAW, 1, to_draw);
             }
             else
             {
+                blind_on_drawn_to_hand(&g_game_state);
                 AUTO_EVENT_GO_TO_END()
+            }
+        }
+
+        // Mr. Bones: if out of hands and below target, saves if score >= 25% of target
+        if (g_game_state.score < game_get_current_blind_score() &&
+            g_game_state.current_hands == 0 &&
+            joker_mr_bones_saves(g_game_state.score, game_get_current_blind_score()))
+        {
+            for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+            {
+                if (game_util_get_real_joker_type(i) == JOKER_TYPE_MR_BONES)
+                {
+                    event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, "Saved!", SCORE_TIMESPAN);
+                    game_remove_joker(i);
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                    AUTO_EVENT_SET_VAL(SCORE_PARAM_MR_BONES_SAVED, 1)
+                    break;
+                }
             }
         }
     }
@@ -1523,68 +2109,175 @@ bool automated_event_score()
             AUTO_EVENT_GO_TO_STAGE(END_ROUND)
         }
 
-        switch (game_util_get_real_joker_type(g_automated_event->params[SCORE_PARAM_FINAL_JOKER_COUNTER]))
+        bool round_won = (g_game_state.score >= game_get_current_blind_score()) ||
+                         (AUTO_EVENT_VAL(SCORE_PARAM_MR_BONES_SAVED) != 0);
+        int j_idx = AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER);
+
+        switch (game_util_get_real_joker_type(j_idx))
         {
             case JOKER_TYPE_GROS_MICHEL:
             {
-                if (game_util_chance_occurs(1, 6))
+                if (round_won)
                 {
-                    game_remove_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
-                    AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
-                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
-                    g_joker_types[JOKER_TYPE_CAVENDISH].enabled = true;
+                    if (game_util_chance_occurs(1, 6))
+                    {
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Extinct!", SCORE_TIMESPAN);
+                        game_remove_joker(j_idx);
+                        AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                        g_joker_types[JOKER_TYPE_CAVENDISH].enabled = true;
+                    }
+                    else
+                    {
+                        event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Safe!", SCORE_TIMESPAN);
+                    }
                 }
                 break;
             }
             case JOKER_TYPE_CAVENDISH:
             {
-                if (game_util_chance_occurs(1, 1000))
+                if (round_won)
                 {
-                    game_remove_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
-                    AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
-                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
-                }
-                break;
-            }
-            case JOKER_TYPE_POPCORN:
-            {
-                int param = game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
-                if (param > 0)
-                {
-                    game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), param - 1);
-                    if (param - 1 == 0)
+                    if (game_util_chance_occurs(1, 1000))
                     {
-                        game_remove_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER));
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Extinct!", SCORE_TIMESPAN);
+                        game_remove_joker(j_idx);
                         AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
                         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
                     }
                     else
                     {
-                        event_add_shake_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
+                        event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Safe!", SCORE_TIMESPAN);
+                    }
+                }
+                break;
+            }
+            case JOKER_TYPE_POPCORN:
+            {
+                int param = g_game_state.jokers.jokers[j_idx].param1;
+                if (round_won && param > 0)
+                {
+                    game_util_set_joker_param(j_idx, param - 1);
+                    if (param - 1 == 0)
+                    {
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "Eaten!", SCORE_TIMESPAN);
+                        game_remove_joker(j_idx);
+                        AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                    }
+                    else
+                    {
+                        event_add_shake_joker(j_idx, SCORE_TIMESPAN);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "-4 Mult", SCORE_TIMESPAN);
+                    }
+                }
+                break;
+            }
+            case JOKER_TYPE_EGG:
+            {
+                if (round_won)
+                {
+                    joker_egg_end_of_round(&g_game_state.jokers.jokers[j_idx]);
+                    event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_MONEY, "Value Up!", SCORE_TIMESPAN);
+                }
+                break;
+            }
+            case JOKER_TYPE_GIFT_CARD:
+            {
+                if (round_won)
+                {
+                    joker_gift_card_end_of_round(&g_game_state.jokers, &g_game_state.consumables);
+                    event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_MONEY, "Value Up!", SCORE_TIMESPAN);
+                }
+                break;
+            }
+            case JOKER_TYPE_TURTLE_BEAN:
+            {
+                if (round_won)
+                {
+                    if (joker_turtle_bean_end_of_round(&g_game_state.jokers.jokers[j_idx]))
+                    {
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Eaten!", SCORE_TIMESPAN);
+                        game_remove_joker(j_idx);
+                        AUTO_EVENT_DEC(SCORE_PARAM_FINAL_JOKER_COUNTER)
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                    }
+                    else
+                    {
+                        event_add_shake_joker(j_idx, SCORE_TIMESPAN);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "-1 Hand Size", SCORE_TIMESPAN);
                     }
                 }
                 break;
             }
             case JOKER_TYPE_ANCIENT_JOKER:
             {
-                game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), game_util_rand(0, 3));
-                event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
+                // 1.0.1f: the suit can no longer repeat between rounds
+                int old_suit = game_util_get_joker_param(j_idx);
+                int new_suit = game_util_rand(0, 2);
+                if (new_suit >= old_suit) new_suit++;
+                game_util_set_joker_param(j_idx, new_suit);
+                event_add_pop_joker(j_idx, SCORE_TIMESPAN);
                 break;
             }
             case JOKER_TYPE_TO_DO_LIST:
             {
-                game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), game_util_get_random_poker_hand());
-                event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
+                // 1.0.1f: the poker hand always changes at the end of the round
+                int old_hand = game_util_get_joker_param(j_idx);
+                int new_hand = game_util_get_random_poker_hand();
+                for (int tries = 0; new_hand == old_hand && tries < 50; tries++)
+                    new_hand = game_util_get_random_poker_hand();
+                game_util_set_joker_param(j_idx, new_hand);
+                event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                break;
+            }
+            case JOKER_TYPE_INVISIBLE_JOKER:
+            {
+                if (round_won)
+                {
+                    bool active = joker_invisible_end_of_round(&g_game_state.jokers.jokers[j_idx]);
+                    char msg[24];
+                    if (active) snprintf(msg, sizeof(msg), "Active!");
+                    else snprintf(msg, sizeof(msg), "%d/%d", g_game_state.jokers.jokers[j_idx].param1, INVISIBLE_JOKER_ROUNDS);
+                    event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, msg, SCORE_TIMESPAN);
+                }
+                break;
+            }
+            case JOKER_TYPE_MAIL_IN_REBATE:
+            {
+                game_util_set_joker_param(j_idx, joker_mail_in_rebate_pick_rank(&g_game_state.full_deck));
+                event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                break;
+            }
+            case JOKER_TYPE_CAMPFIRE:
+            case JOKER_TYPE_HIT_THE_ROAD:
+            {
+                if (round_won && joker_on_round_won(&g_game_state.jokers.jokers[j_idx], g_game_state.blind > GAME_BLIND_LARGE))
+                {
+                    event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "Reset", SCORE_TIMESPAN);
+                }
+                break;
+            }
+            case JOKER_TYPE_CASTLE:
+            {
+                g_game_state.jokers.jokers[j_idx].param2 = joker_castle_pick_suit(&g_game_state.full_deck);
+                event_add_pop_joker(j_idx, SCORE_TIMESPAN);
                 break;
             }
             case JOKER_TYPE_ROCKET:
             {
                 // "Gains $2 per Boss Blind defeated" — only on the win path
-                if (g_game_state.blind > GAME_BLIND_LARGE &&
-                    g_game_state.score >= game_get_current_blind_score())
+                if (g_game_state.blind > GAME_BLIND_LARGE && round_won)
                 {
-                    game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER)) + 2);
-                    event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
+                    game_util_set_joker_param(j_idx, g_game_state.jokers.jokers[j_idx].param1 + 2);
+                    event_add_pop_joker(j_idx, SCORE_TIMESPAN);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_MONEY, "Upgrade!", SCORE_TIMESPAN);
                 }
                 break;
             }
@@ -1601,12 +2294,25 @@ bool automated_event_score()
 
     AUTO_EVENT_NAMED_STAGE(END_ROUND)
     {
+        bool round_won = (g_game_state.score >= game_get_current_blind_score()) ||
+                         (AUTO_EVENT_VAL(SCORE_PARAM_MR_BONES_SAVED) != 0);
+        if (round_won)
+        {
+            g_game_state.stats.unused_discards_total += g_game_state.current_discards;
+            stake_end_of_round_jokers(&g_game_state);
+            if (g_game_state.blind > GAME_BLIND_LARGE)
+            {
+                deck_on_boss_defeat(&g_game_state);
+            }
+        }
+        tag_on_round_end(&g_game_state);
+        blind_on_defeat(&g_game_state);
         game_util_copy_deck(&g_game_state.full_deck, &g_game_state.current_deck);
         game_util_shuffle_deck(&g_game_state.current_deck);
         g_game_state.stats.max_score = MAX(g_game_state.stats.max_score, g_game_state.score);
-        if (g_game_state.score >= game_get_current_blind_score())
+        if (round_won)
         {
-            if (g_game_state.ante == 8 && g_game_state.blind > GAME_BLIND_LARGE)
+            if (stake_is_win_round(&g_game_state))
             {
                 game_go_to_stage(GAME_STAGE_INGAME, GAME_SUBSTAGE_INGAME_WON_END);
             }
@@ -1640,6 +2346,7 @@ int get_first_selected_card()
 
 #define DISCARD_TIMESPAN    10
 #define DISCARD_PARAM_JOKER_COUNTER 0
+#define DISCARD_PARAM_DESTROY_SINGLE 1
 
 bool automated_event_discard()
 {
@@ -1648,6 +2355,7 @@ bool automated_event_discard()
     AUTO_EVENT_STAGE()
     {
         AUTO_EVENT_SET_VAL(DISCARD_PARAM_JOKER_COUNTER, 0)
+        AUTO_EVENT_SET_VAL(DISCARD_PARAM_DESTROY_SINGLE, 0)
     }
 
     AUTO_EVENT_NAMED_STAGE(DISCARD_JOKERS) // Discard jokers
@@ -1657,7 +2365,10 @@ bool automated_event_discard()
             AUTO_EVENT_GO_TO_STAGE(DISCARD)
         }
 
-        switch (game_util_get_joker_type(AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER)))
+        int j_idx = AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER);
+        int discards_before = g_game_state.discards_used_in_round - 1;
+
+        switch (game_util_get_joker_type(j_idx))
         {
             case JOKER_TYPE_FACELESS_JOKER:
             {
@@ -1669,9 +2380,32 @@ bool automated_event_discard()
                         face_count++;
                         if (face_count == 3)
                         {
-                            AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 5, AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER), EVENT_CARD_LOCATION_JOKER, -1)
+                            AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 5, j_idx, EVENT_CARD_LOCATION_JOKER, -1)
                             break;
                         }
+                    }
+                }
+                break;
+            }
+            case JOKER_TYPE_BURNT_JOKER:
+            {
+                if (joker_burnt_joker_triggers(discards_before, false))
+                {
+                    struct Card *cards[5];
+                    int sel_count = 0;
+                    for (int i = 0; i < g_game_state.hand.card_count && sel_count < 5; i++)
+                    {
+                        if (g_game_state.hand.cards[i]->selected) cards[sel_count++] = g_game_state.hand.cards[i];
+                    }
+                    int scoring_cards[5];
+                    int scoring_count = 0;
+                    int hand_type = game_get_selected_poker_hand(cards, sel_count, scoring_cards, &scoring_count);
+                    if (hand_type > GAME_POKER_HAND_NONE)
+                    {
+                        game_level_up_poker_hand(hand_type);
+                        event_add_pop_joker(j_idx, VARIABLE_TIME(30));
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Upgrade!", VARIABLE_TIME(SCORE_TIMESPAN));
+                        AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                     }
                 }
                 break;
@@ -1680,15 +2414,43 @@ bool automated_event_discard()
                 break;
         }
 
-        switch (game_util_get_real_joker_type(AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER)))
+        switch (game_util_get_real_joker_type(j_idx))
         {
             case JOKER_TYPE_GREEN_JOKER:
             {
-                int param = game_util_get_joker_param(AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER));
+                int param = g_game_state.jokers.jokers[j_idx].param1;
                 if (param > 0)
                 {
-                    game_util_set_joker_param(AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER), param - 1);
-                    event_add_shake_joker(AUTO_EVENT_VAL(DISCARD_PARAM_JOKER_COUNTER), 30);
+                    game_util_set_joker_param(j_idx, param - 1);
+                    event_add_shake_joker(j_idx, 30);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, "-1 Mult", 30);
+                }
+                break;
+            }
+            case JOKER_TYPE_RAMEN:
+            {
+                if (joker_ramen_on_discard(&g_game_state.jokers.jokers[j_idx], g_game_state.selected_cards_count))
+                {
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_FILTER, "Eaten!", 30);
+                    game_remove_joker(j_idx);
+                    AUTO_EVENT_DEC(DISCARD_PARAM_JOKER_COUNTER)
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, -1, 0, 0, MOVE_TIMESPAN);
+                }
+                else
+                {
+                    event_add_shake_joker(j_idx, 30);
+                    char msg[24];
+                    snprintf(msg, sizeof(msg), "-X%g Mult", (double)g_game_state.selected_cards_count * 0.01);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, msg, 30);
+                }
+                break;
+            }
+            case JOKER_TYPE_TRADING_CARD:
+            {
+                if (joker_trading_card_triggers(discards_before, g_game_state.selected_cards_count, false))
+                {
+                    AUTO_EVENT_SET_VAL(DISCARD_PARAM_DESTROY_SINGLE, 1)
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 3, j_idx, EVENT_CARD_LOCATION_JOKER, -1)
                 }
                 break;
             }
@@ -1708,17 +2470,18 @@ bool automated_event_discard()
         g_automated_event->params[0] = get_first_selected_card();
         if (g_automated_event->params[0] < 0)
         {
-            int cards_to_draw = game_util_get_hand_size() - g_game_state.hand.card_count;
+            int cards_to_draw = blind_draw_count(&g_game_state, game_util_get_hand_size());
             g_game_state.selected_cards_count = 0;
             g_game_state.highlighted_item = 0;
-            if (cards_to_draw > 0 && g_game_state.current_deck.card_count > 0)
+            if (cards_to_draw > 0)
             {
-                automated_event_set(AUTOMATED_EVENT_DRAW, 1, cards_to_draw <= g_game_state.current_deck.card_count ? cards_to_draw : g_game_state.current_deck.card_count );
+                automated_event_set(AUTOMATED_EVENT_DRAW, 1, cards_to_draw);
                 g_automated_event->frame_count = -1;
                 return true;
             }
             else
             {
+                blind_on_drawn_to_hand(&g_game_state);
                 event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, 0, 0, 0, DISCARD_TIMESPAN);
                 AUTO_EVENT_GO_TO_END()
             }
@@ -1731,25 +2494,27 @@ bool automated_event_discard()
 
     AUTO_EVENT_STAGE()
     {
-        // Purple seal: 1 in 4 chance to create a Tarot when discarded
+        // Purple seal: always creates a Tarot when discarded and there is room (card.lua:2202)
         struct Card *discarded = g_game_state.hand.cards[g_automated_event->params[0]];
-        if (discarded->seal == CARD_SEAL_PURPLE &&
-            game_util_has_room_in_consumables() &&
-            game_util_chance_occurs(1, 4))
+        if (!discarded->debuffed &&
+            discarded->seal == CARD_SEAL_PURPLE &&
+            game_util_has_room_in_consumables())
         {
-            int excluded_tarots[100];
-            int excluded_tarots_count = 0;
-            for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
-            int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
-            g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
-            game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
-            game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
-            g_game_state.consumables.item_count++;
-            event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
+            // the card already left the screen: anchor to the consumables like the hook-discard path
+            event_add_show_text(0, EVENT_CARD_LOCATION_CONSUMABLES, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", 30);
+            game_add_random_tarot_consumable();
         }
 
-        g_game_state.hand.cards[g_automated_event->params[0]]->selected = false;
+        notify_card_discarded(discarded);
+        discarded->selected = false;
+        discarded->face_down = false;
+        discarded->forced_selection = false;
         game_discard_card(g_automated_event->params[0]);
+        if (AUTO_EVENT_VAL(DISCARD_PARAM_DESTROY_SINGLE))
+        {
+            game_remove_card_from_full_deck(discarded);
+            AUTO_EVENT_SET_VAL(DISCARD_PARAM_DESTROY_SINGLE, 0)
+        }
         AUTO_EVENT_GO_TO_STAGE(DISCARD)
     }
 
@@ -1814,6 +2579,10 @@ bool automated_event_draw_cards()
 
     AUTO_EVENT_NAMED_STAGE(DRAW_CARD)
     {
+        if (g_automated_event->params[0] <= 0 || g_game_state.current_deck.card_count == 0)
+        {
+            AUTO_EVENT_GO_TO_STAGE(AFTER_DRAW)
+        }
         game_draw_card_into_hand();
         game_sort_hand();
         g_automated_event->params[0]--;
@@ -1825,9 +2594,66 @@ bool automated_event_draw_cards()
 
     AUTO_EVENT_STAGE()
     {
-        if (g_automated_event->params[0] > 0)
+        if (g_automated_event->params[0] > 0 && g_game_state.current_deck.card_count > 0)
         {
             AUTO_EVENT_GO_TO_STAGE(DRAW_CARD)
+        }
+    }
+
+    AUTO_EVENT_NAMED_STAGE(AFTER_DRAW)
+    {
+        if (g_game_state.stage == GAME_STAGE_INGAME)
+        {
+            if (!g_game_state.first_hand_drawn)
+            {
+                g_game_state.first_hand_drawn = true;
+                bool smeared = game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER);
+                bool pareidolia = game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA);
+                bool cert_added = false;
+                for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+                {
+                    if (game_util_get_joker_type(i) == JOKER_TYPE_CERTIFICATE)
+                    {
+                        if (joker_certificate_create_card(&g_game_state))
+                        {
+                            struct Card *nc = g_game_state.hand.cards[g_game_state.hand.card_count - 1];
+                            game_init_draw_object(&nc->draw);
+                            nc->draw.x = nc->draw.initial_x = g_game_state.jokers.jokers[i].draw.x;
+                            nc->draw.y = nc->draw.initial_y = g_game_state.jokers.jokers[i].draw.y;
+                            blind_debuff_card(&g_game_state, nc, smeared, pareidolia);
+                            event_add_pop_joker(i, 20);
+                            cert_added = true;
+                        }
+                    }
+                }
+                if (cert_added)
+                {
+                    game_sort_hand();
+                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, 0, 0, 0, DRAW_TIMESPAN);
+                }
+            }
+
+            blind_on_drawn_to_hand(&g_game_state);
+
+            // If Cerulean Bell auto-selected a forced card, update the preview & card lift
+            if (g_game_state.selected_cards_count > 0)
+            {
+                struct Card *cards[5];
+                int sel = 0;
+                for (int i = 0; i < g_game_state.hand.card_count && sel < 5; i++)
+                {
+                    if (g_game_state.hand.cards[i]->selected) cards[sel++] = g_game_state.hand.cards[i];
+                }
+                int scoring_cards[5];
+                int scoring_count = 0;
+                g_game_state.current_poker_hand = game_get_selected_poker_hand(cards, sel, scoring_cards, &scoring_count);
+                if (g_game_state.current_poker_hand > GAME_POKER_HAND_NONE)
+                {
+                    g_game_state.current_base_chips = g_game_state.poker_hand_base_chips[g_game_state.current_poker_hand];
+                    g_game_state.current_base_mult = g_game_state.poker_hand_base_mult[g_game_state.current_poker_hand];
+                }
+                game_set_card_hand_positions();
+            }
         }
     }
 
@@ -1854,27 +2680,46 @@ bool automated_event_cash_out()
     AUTO_EVENT_STAGE() // Blind money
     {
         struct BlindType *blind_type = &g_game_state.current_blinds[g_game_state.blind];
-        g_game_state.cash_out_blind = blind_type->cash_out_blind;
+        g_game_state.cash_out_blind = (g_game_state.blind == GAME_BLIND_SMALL)
+            ? stake_small_blind_reward(g_game_state.selected_stake)
+            : blind_type->cash_out_blind;
+        g_game_state.cash_out_blind = challenge_blind_reward(challenge_active(), g_game_state.blind, g_game_state.cash_out_blind);
         g_game_state.cash_out_value += g_game_state.cash_out_blind;
+
+        // Investment Tag: +$25 after defeating the Boss Blind
+        int inv_bonus = tag_on_boss_defeat_cashout(&g_game_state, g_game_state.blind > GAME_BLIND_LARGE);
+        g_game_state.cash_out_tags = inv_bonus;
+        g_game_state.cash_out_jokers += inv_bonus;
+        g_game_state.cash_out_value += inv_bonus;
+        audio_play_sfx(SFX_COIN1, 1.0f);
     }
 
     AUTO_EVENT_STAGE_WAIT(CASHOUT_LINE_TIMESPAN)
 
-    AUTO_EVENT_STAGE() // Remaining hands
+    AUTO_EVENT_STAGE() // Remaining hands (& discards on Green Deck)
     {
-        g_game_state.cash_out_hands = g_game_state.current_hands;
-        g_game_state.cash_out_value += g_game_state.cash_out_hands;
+        g_game_state.cash_out_hands = g_game_state.current_hands * deck_money_per_hand(&g_game_state);
+        g_game_state.cash_out_discards = g_game_state.current_discards * deck_money_per_discard(&g_game_state);
+        g_game_state.cash_out_value += g_game_state.cash_out_hands + g_game_state.cash_out_discards;
+        audio_play_sfx(SFX_COIN1, 1.0f);
     }
 
     AUTO_EVENT_STAGE_WAIT(CASHOUT_LINE_TIMESPAN)
 
-    // TODO: Interest before adding money
     AUTO_EVENT_STAGE() // Interest money
     {
-        int interest_amount = cashout_to_the_moon_rate(game_util_get_real_joker_type_count(JOKER_TYPE_TO_THE_MOON));
-        g_game_state.cash_out_interest = cashout_interest(g_game_state.wealth, interest_amount, 25);
-        g_game_state.cash_out_value += g_game_state.cash_out_interest;
+        if (deck_has_interest(&g_game_state))
+        {
+            int interest_amount = cashout_to_the_moon_rate(game_util_get_real_joker_type_count(JOKER_TYPE_TO_THE_MOON));
+            g_game_state.cash_out_interest = cashout_interest(g_game_state.wealth, interest_amount, voucher_interest_cap(&g_game_state));
+            g_game_state.cash_out_value += g_game_state.cash_out_interest;
+        }
+        else
+        {
+            g_game_state.cash_out_interest = 0;
+        }
 
+        audio_play_sfx(SFX_COIN1, 1.0f);
         AUTO_EVENT_SET_VAL(CASHOUT_PARAM_JOKER_COUNTER, 0)
     }
 
@@ -2014,8 +2859,7 @@ bool automated_event_buy_joker()
             // Check if all items picked
             if (g_game_state.shop.booster_total_items - g_game_state.shop.booster_item_count == (g_game_state.shop.opened_booster.size == BOOSTER_PACK_SIZE_MEGA ? 2 : 1))
             {
-                g_game_state.highlighted_item = 0;
-                game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+                game_finish_booster_pack();
             }
             else
             {
@@ -2041,6 +2885,7 @@ bool automated_event_buy_consumable()
         g_game_state.consumables.items[g_game_state.consumables.item_count].type = g_game_state.shop.items[g_game_state.highlighted_item].type;
         g_game_state.consumables.items[g_game_state.consumables.item_count].planet = g_game_state.shop.items[g_game_state.highlighted_item].info.planet;
         g_game_state.consumables.items[g_game_state.consumables.item_count].tarot = g_game_state.shop.items[g_game_state.highlighted_item].info.tarot;
+        g_game_state.consumables.items[g_game_state.consumables.item_count].spectral = g_game_state.shop.items[g_game_state.highlighted_item].info.spectral;
         g_game_state.consumables.item_count++;
         g_game_state.shop.items[g_game_state.highlighted_item].available = false;
         g_game_state.shop.item_count--;
@@ -2080,15 +2925,62 @@ bool automated_event_sell_joker()
     {
         g_game_state.input_focused_zone = -1;
 
-        g_game_state.wealth += game_util_get_joker_sell_price(&(g_game_state.jokers.jokers[g_game_state.highlighted_item]));
+        int sold_idx = g_game_state.highlighted_item;
+        int sold_type = g_game_state.jokers.jokers[sold_idx].type;
+        bool sold_debuffed = g_game_state.jokers.jokers[sold_idx].debuffed;
 
-        // for(int j = g_game_state.highlighted_item+1; j < g_game_state.jokers.joker_count; j++)
-        // {
-        //     g_game_state.jokers.jokers[j - 1] = g_game_state.jokers.jokers[j];
-        // }
-        // g_game_state.jokers.joker_count--;
+        g_game_state.wealth += game_util_get_joker_sell_price(&(g_game_state.jokers.jokers[sold_idx]));
 
-        game_remove_joker(g_game_state.highlighted_item);
+        bool should_disable_boss = false;
+        if (!sold_debuffed && sold_type == JOKER_TYPE_LUCHADOR &&
+            joker_luchador_should_disable_boss(g_game_state.stage, blind_current_is_boss(&g_game_state), g_game_state.blind_state.disabled))
+        {
+            event_add_show_text_joker(sold_idx, SCORE_NUMBER_TEXT_FILTER, "Boss Disabled!", 30);
+            should_disable_boss = true;
+        }
+        if (!sold_debuffed && sold_type == JOKER_TYPE_DIET_COLA)
+        {
+            joker_diet_cola_on_sell(&g_game_state);
+        }
+        if (!sold_debuffed && sold_type == JOKER_TYPE_INVISIBLE_JOKER)
+        {
+            int max_slots = g_game_state.joker_slots + g_game_state.jokers.negative_count;
+            if (joker_invisible_on_sell(&g_game_state.jokers, sold_idx, max_slots))
+            {
+                event_add_show_text_joker(sold_idx, SCORE_NUMBER_TEXT_FILTER, "Duplicated!", 30);
+            }
+        }
+        // Verdant Leaf: all cards debuffed until 1 Joker sold
+        if (g_game_state.stage == GAME_STAGE_INGAME &&
+            !g_game_state.blind_state.disabled &&
+            blind_current_type(&g_game_state) == GAME_BLIND_VERDANT_LEAF)
+        {
+            should_disable_boss = true;
+        }
+
+        game_remove_joker(sold_idx);
+        notify_card_sold();
+
+        if (should_disable_boss)
+        {
+            bool was_manacle = g_game_state.blind_state.manacle_active;
+            blind_disable(&g_game_state,
+                          game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER),
+                          game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA));
+            if (was_manacle && g_game_state.current_deck.card_count > 0)
+            {
+                game_draw_card_into_hand();
+                game_sort_hand();
+                event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, 0, 0, 0, 10);
+            }
+        }
+        else if (g_game_state.stage == GAME_STAGE_INGAME &&
+                 (sold_type == JOKER_TYPE_SMEARED_JOKER || sold_type == JOKER_TYPE_PAREIDOLIA))
+        {
+            blind_refresh_all_debuffs(&g_game_state,
+                                      game_util_has_joker_type(JOKER_TYPE_SMEARED_JOKER),
+                                      game_util_has_joker_type(JOKER_TYPE_PAREIDOLIA));
+        }
 
         g_game_state.highlighted_item--;
         if (g_game_state.highlighted_item < 0) g_game_state.highlighted_item = 0;
@@ -2102,7 +2994,30 @@ bool automated_event_sell_joker()
 
     AUTO_EVENT_STAGE()
     {
-        // TODO: it should go to another focused zone if there are no jokers
+        // Disabling The Wall / Violet Vessel mid-round can immediately beat the blind
+        if (g_game_state.stage == GAME_STAGE_INGAME &&
+            g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_PICK_HAND &&
+            g_game_state.score >= game_get_current_blind_score())
+        {
+            g_game_state.stats.unused_discards_total += g_game_state.current_discards;
+            stake_end_of_round_jokers(&g_game_state);
+            if (g_game_state.blind > GAME_BLIND_LARGE)
+            {
+                deck_on_boss_defeat(&g_game_state);
+            }
+            tag_on_round_end(&g_game_state);
+            blind_on_defeat(&g_game_state);
+            if (stake_is_win_round(&g_game_state))
+            {
+                game_go_to_stage(GAME_STAGE_INGAME, GAME_SUBSTAGE_INGAME_WON_END);
+            }
+            else
+            {
+                game_go_to_stage(GAME_STAGE_INGAME, GAME_SUBSTAGE_INGAME_WON);
+                AUTO_EVENT_EXIT_AND_CALL(AUTOMATED_EVENT_CASH_OUT, 0, 0)
+            }
+        }
+
         if (g_game_state.jokers.joker_count > 0)
         {
             g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_JOKERS;
@@ -2138,6 +3053,11 @@ bool automated_event_sell_consumable()
                 g_game_state.wealth += game_util_get_tarot_sell_price(&(g_game_state.consumables.items[g_game_state.highlighted_item].tarot));
                 break;
             }
+            case ITEM_TYPE_SPECTRAL:
+            {
+                g_game_state.wealth += game_util_get_spectral_sell_price(&(g_game_state.consumables.items[g_game_state.highlighted_item].spectral));
+                break;
+            }
             default:
                 break;
         }
@@ -2147,6 +3067,7 @@ bool automated_event_sell_consumable()
             g_game_state.consumables.items[j - 1] = g_game_state.consumables.items[j];
         }
         g_game_state.consumables.item_count--;
+        notify_card_sold();
 
         g_game_state.highlighted_item--;
         if (g_game_state.highlighted_item < 0) g_game_state.highlighted_item = 0;
@@ -2160,7 +3081,6 @@ bool automated_event_sell_consumable()
 
     AUTO_EVENT_STAGE()
     {
-        // TODO: it should go to another focused zone if there are no jokers
         if (g_game_state.consumables.item_count > 0)
         {
             g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_CONSUMABLES;
@@ -2236,6 +3156,17 @@ bool automated_event_use_planet()
         g_game_state.current_poker_hand = poker_hand;
         g_game_state.current_base_chips = g_game_state.poker_hand_base_chips[poker_hand];
         g_game_state.current_base_mult = g_game_state.poker_hand_base_mult[poker_hand];
+
+        for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+        {
+            if (joker_on_planet_used(&g_game_state.jokers.jokers[i]))
+            {
+                char msg[24];
+                snprintf(msg, sizeof(msg), "X%g Mult", (double)g_game_state.jokers.jokers[i].param1 / 100.0);
+                event_add_pop_joker(i, 30);
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_RED, msg, 30);
+            }
+        }
     }
 
     AUTO_EVENT_STAGE_WAIT(41)
@@ -2296,8 +3227,7 @@ bool automated_event_use_planet()
             // Check if all items picked
             if (g_game_state.shop.booster_total_items - g_game_state.shop.booster_item_count == (g_game_state.shop.opened_booster.size == BOOSTER_PACK_SIZE_MEGA ? 2 : 1))
             {
-                g_game_state.highlighted_item = 0;
-                game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+                game_finish_booster_pack();
             }
             else
             {
@@ -2322,6 +3252,59 @@ bool automated_event_use_planet()
 #define USE_TAROT_CREATE_CONSUMABLES_VALUE_TAROTS   2
 #define USE_TAROT_CREATE_CONSUMABLES_VALUE_PLANETS  3
 
+// Spectral effects: state change in core/spectral.c, presentation here
+static void automated_event_apply_spectral(int type)
+{
+    struct SpectralResult res;
+    spectral_use(&g_game_state, type, &res);
+
+    game_notify_cards_added(res.created_count);
+    for (int i = 0; i < res.destroyed_count; i++) game_notify_card_destroyed(res.destroyed[i]);
+    for (int i = 0; i < res.created_count; i++)
+    {
+        // enter from the deck, like a drawn card
+        game_init_draw_object(&(res.created[i]->draw));
+        res.created[i]->draw.x = res.created[i]->draw.initial_x = 400;
+        res.created[i]->draw.y = res.created[i]->draw.initial_y = 200;
+    }
+    for (int i = 0; i < g_game_state.hand.card_count; i++)
+    {
+        event_add_shake_item(&(g_game_state.hand.cards[i]->draw), 20);
+    }
+    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, -1, 0, 0, 20);
+
+    if (res.create_joker_rarity >= 0)
+    {
+        int joker_types[MAX_JOKERS];
+        for (int i = 0; i < g_game_state.jokers.joker_count; i++) joker_types[i] = g_game_state.jokers.jokers[i].type;
+        game_add_new_joker(game_util_get_new_joker_type_of_rarity(joker_types, g_game_state.jokers.joker_count, res.create_joker_rarity));
+    }
+
+    if (res.level_up_all_hands)
+    {
+        // one Planet per poker hand
+        for (int p = 0; p < PLANET_TYPE_COUNT; p++)
+        {
+            int poker_hand = g_planet_types[p].poker_hand;
+            g_game_state.poker_hand_base_chips[poker_hand] += g_planet_types[p].chips;
+            g_game_state.poker_hand_base_mult[poker_hand] += g_planet_types[p].mult;
+            g_game_state.poker_hand_level[poker_hand]++;
+        }
+    }
+
+    for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+    {
+        event_add_shake_item(&(g_game_state.jokers.jokers[i].draw), 20);
+    }
+    game_set_initial_final_joker_position();
+    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, 0, 0, 0, 10);
+}
+
+static struct DrawObject *automated_event_used_consumable_draw()
+{
+    return g_automated_event->spectral != NULL ? &g_automated_event->spectral->draw : &g_automated_event->tarot->draw;
+}
+
 bool automated_event_use_tarot()
 {
     AUTO_EVENT_START()
@@ -2331,22 +3314,29 @@ bool automated_event_use_tarot()
         g_automated_event->params[0] = g_game_state.input_focused_zone;
 
         g_game_state.input_focused_zone = -1;
+        g_automated_event->spectral = NULL;
 
         switch(g_automated_event->params[0])
         {
             case INPUT_FOCUSED_ZONE_CONSUMABLES:
             {
-                g_automated_event->tarot = &(g_game_state.consumables.items[g_game_state.highlighted_item].tarot);
+                struct ConsumableItem *item = &(g_game_state.consumables.items[g_game_state.highlighted_item]);
+                if (item->type == ITEM_TYPE_SPECTRAL) g_automated_event->spectral = &(item->spectral);
+                g_automated_event->tarot = &(item->tarot);
                 break;
             }
             case INPUT_FOCUSED_ZONE_SHOP_SINGLES:
             {
-                g_automated_event->tarot = &(g_game_state.shop.items[g_game_state.highlighted_item].info.tarot);
+                struct Item *item = &(g_game_state.shop.items[g_game_state.highlighted_item]);
+                if (item->type == ITEM_TYPE_SPECTRAL) g_automated_event->spectral = &(item->info.spectral);
+                g_automated_event->tarot = &(item->info.tarot);
                 break;
             }
             case INPUT_FOCUSED_ZONE_BOOSTER_ITEMS:
             {
-                g_automated_event->tarot = &(g_game_state.shop.booster_items[g_game_state.highlighted_item].info.tarot);
+                struct Item *item = &(g_game_state.shop.booster_items[g_game_state.highlighted_item]);
+                if (item->type == ITEM_TYPE_SPECTRAL) g_automated_event->spectral = &(item->info.spectral);
+                g_automated_event->tarot = &(item->info.tarot);
                 break;
             }
             default:
@@ -2354,20 +3344,27 @@ bool automated_event_use_tarot()
                 break;
             }
         }
+        if (g_automated_event->spectral == NULL)
+        {
+            g_game_state.tarots_used++;
+        }
 
-        event_add_shake_item(&g_automated_event->tarot->draw, 30);
+        event_add_shake_item(automated_event_used_consumable_draw(), 30);
     }
 
     AUTO_EVENT_STAGE_WAIT(20)
 
     AUTO_EVENT_STAGE()
     {
-        event_add_interpolate_value(&(g_automated_event->tarot->draw.white_factor), 0.0f, 1.0f, 20);
+        event_add_interpolate_value(&(automated_event_used_consumable_draw()->white_factor), 0.0f, 1.0f, 20);
 
         AUTO_EVENT_SET_VAL(USE_TAROT_CREATE_CONSUMABLES, 0)
 
-        // TODO: Add tarot effect
-        switch (g_automated_event->tarot->type)
+        if (g_automated_event->spectral != NULL)
+        {
+            automated_event_apply_spectral(g_automated_event->spectral->type);
+        }
+        else switch (g_automated_event->tarot->type)
         {
             case TAROT_TYPE_FOOL:
             {
@@ -2386,8 +3383,6 @@ bool automated_event_use_tarot()
                     }
                 }
                 g_game_state.selected_cards_count = 0;
-
-                g_joker_types[JOKER_TYPE_LUCKY_CAT].enabled = true;
 
                 g_game_state.last_used_consumable_item_type = ITEM_TYPE_TAROT;
                 g_game_state.last_used_consumable_tarot_planet_type = TAROT_TYPE_MAGICIAN;
@@ -2507,6 +3502,7 @@ bool automated_event_use_tarot()
             }
             case TAROT_TYPE_WHEEL_FORTUNE:
             {
+                bool hit = false;
                 if (game_util_chance_occurs(1, 4))
                 {
                     int possible_jokers[100];
@@ -2525,7 +3521,8 @@ bool automated_event_use_tarot()
                     {
                         int joker_index = possible_jokers[game_util_rand(0, possible_jokers_count - 1)];
                         struct Joker *joker = &(g_game_state.jokers.jokers[joker_index]);
-                        int random_number = game_util_rand(0, 100);
+                        // Vanilla poll_edition(guaranteed=true, no_neg=true): 50% Foil, 35% Holo, 15% Poly
+                        int random_number = game_util_rand(0, 99);
                         if (random_number < 50)
                         {
                             joker->edition = CARD_EDITION_FOIL;
@@ -2539,7 +3536,12 @@ bool automated_event_use_tarot()
                             joker->edition = CARD_EDITION_POLYCHROME;
                         }
                         event_add_shake_item(&(joker->draw), 20);
+                        hit = true;
                     }
+                }
+                if (!hit)
+                {
+                    event_add_show_text(0, EVENT_CARD_LOCATION_CONSUMABLES, SCORE_NUMBER_TEXT_TAROT, "Nope!", 40);
                 }
 
                 g_game_state.last_used_consumable_item_type = ITEM_TYPE_TAROT;
@@ -2646,8 +3648,6 @@ bool automated_event_use_tarot()
                         g_game_state.hand.cards[i]->enhancement  = CARD_ENHANCEMENT_GOLD;
                         g_game_state.hand.cards[i]->selected = false;
                         event_add_shake_item(&(g_game_state.hand.cards[i]->draw), 20);
-
-                        g_joker_types[JOKER_TYPE_GOLDEN_TICKET].enabled = true;
                     }
                 }
                 g_game_state.selected_cards_count = 0;
@@ -2728,11 +3728,7 @@ bool automated_event_use_tarot()
             {
                 int joker_types[100];
                 for(int i = 0; i < g_game_state.jokers.joker_count; i++) { joker_types[i] = g_game_state.jokers.jokers[i].type; }
-                int new_joker_type = game_util_get_new_joker_type(joker_types, g_game_state.jokers.joker_count, false);
-                g_game_state.jokers.jokers[g_game_state.jokers.joker_count].type = new_joker_type;
-                game_init_joker(&(g_game_state.jokers.jokers[g_game_state.jokers.joker_count]));
-                game_set_object_off_screen(&(g_game_state.jokers.jokers[g_game_state.jokers.joker_count].draw));
-                g_game_state.jokers.joker_count++;
+                game_add_new_joker(game_util_get_new_joker_type(joker_types, g_game_state.jokers.joker_count, false));
                 event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, 0, 0, 0, 10);
 
                 g_game_state.last_used_consumable_item_type = ITEM_TYPE_TAROT;
@@ -2894,8 +3890,7 @@ bool automated_event_use_tarot()
             // Check if all items picked
             if (g_game_state.shop.booster_total_items - g_game_state.shop.booster_item_count == (g_game_state.shop.opened_booster.size == BOOSTER_PACK_SIZE_MEGA ? 2 : 1))
             {
-                g_game_state.highlighted_item = 0;
-                game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+                game_finish_booster_pack();
             }
             else
             {
@@ -2922,7 +3917,8 @@ bool automated_event_ceremonial_dagger()
 
     AUTO_EVENT_STAGE()
     {
-        if (AUTO_EVENT_VAL(CEREMONIAL_DAGGER_INDEX) == g_game_state.jokers.joker_count - 1)
+        if (AUTO_EVENT_VAL(CEREMONIAL_DAGGER_INDEX) == g_game_state.jokers.joker_count - 1 ||
+            !stake_joker_can_destroy(&g_game_state.jokers.jokers[AUTO_EVENT_VAL(CEREMONIAL_DAGGER_INDEX) + 1]))
         {
             AUTO_EVENT_GO_TO_END()
         }
@@ -2980,13 +3976,17 @@ bool automated_event_select_blind()
 
     AUTO_EVENT_NAMED_STAGE(JOKER)
     {
-        switch(game_util_get_joker_type(AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER)))
+        int j_idx = AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER);
+        switch(game_util_get_joker_type(j_idx))
         {
             case JOKER_TYPE_MARBLE_JOKER:
-                event_add_shake_joker(AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER), 30);
+            {
+                event_add_shake_joker(j_idx, 30);
+                event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "+1 Stone", 30);
                 struct Card *card = game_set_new_card();
                 if (card != NULL)
                 {
+                    memset(card, 0, sizeof(*card));
                     card->edition = CARD_EDITION_BASE;
                     card->enhancement = CARD_ENHANCEMENT_STONE;
                     card->extra_chips = 0;
@@ -2996,31 +3996,85 @@ bool automated_event_select_blind()
                 }
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
-            case JOKER_TYPE_CEREMONIAL_DAGGER:
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_CEREMONIAL_DAGGER, 1, AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER));
+            }
+            case JOKER_TYPE_CARTOMANCER:
+            {
+                if (game_util_has_room_in_consumables())
+                {
+                    event_add_pop_joker(j_idx, 30);
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", 30);
+                    game_add_random_tarot_consumable();
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
+                }
                 break;
+            }
             case JOKER_TYPE_BURGLAR:
                 // The +3 hands / 0 discards effect is applied in
                 // game_start_ingame() via game_util_get_hands()/get_discards()
                 // (this event runs before those are recomputed).
-                event_add_shake_joker(AUTO_EVENT_VAL(SELECT_BLIND_CURRENT_JOKER), 30);
+                event_add_shake_joker(j_idx, 30);
+                event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "+3 Hands", 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             case JOKER_TYPE_RIFF_RAFF:
             {
                 int joker_types[100];
+                int spawned = 0;
                 for(int i = 0; i < g_game_state.jokers.joker_count; i++) { joker_types[i] = g_game_state.jokers.jokers[i].type; }
                 for(int i = 0; i < 2; i++)
                 {
                     if (!game_util_has_room_in_jokers()) break;
                     int new_joker_type = game_util_get_new_joker_type(joker_types, g_game_state.jokers.joker_count, true);
                     g_game_state.jokers.jokers[g_game_state.jokers.joker_count].type = new_joker_type;
+                    g_game_state.jokers.jokers[g_game_state.jokers.joker_count].edition = CARD_EDITION_BASE;
+                    g_game_state.jokers.jokers[g_game_state.jokers.joker_count].sell_bonus = 0;
+                    stake_clear_joker_stickers(&(g_game_state.jokers.jokers[g_game_state.jokers.joker_count]));
                     game_init_joker(&(g_game_state.jokers.jokers[g_game_state.jokers.joker_count]));
                     game_set_object_off_screen(&(g_game_state.jokers.jokers[g_game_state.jokers.joker_count].draw));
                     joker_types[g_game_state.jokers.joker_count] = new_joker_type;
                     g_game_state.jokers.joker_count++;
+                    spawned++;
+                }
+                if (spawned > 0)
+                {
+                    event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_BLUE, "+1 Joker", 30);
                 }
                 event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, 0, 0, 0, 10);
+                break;
+            }
+            default:
+                break;
+        }
+
+        // Non-Blueprint-copied select-blind triggers
+        switch(game_util_get_real_joker_type(j_idx))
+        {
+            case JOKER_TYPE_CEREMONIAL_DAGGER:
+                AUTO_EVENT_CALL(AUTOMATED_EVENT_CEREMONIAL_DAGGER, 1, j_idx);
+                break;
+            case JOKER_TYPE_MADNESS:
+            {
+                if (!blind_current_is_boss(&g_game_state))
+                {
+                    int destroyed = stake_madness_on_select_blind(&g_game_state, j_idx, false);
+                    if (destroyed >= 0)
+                    {
+                        if (destroyed < j_idx)
+                        {
+                            j_idx--;
+                            AUTO_EVENT_DEC(SELECT_BLIND_CURRENT_JOKER)
+                        }
+                        game_set_initial_final_joker_position();
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_JOKER, 0, 0, 0, 10);
+                    }
+                    event_add_pop_joker(j_idx, 30);
+                    {
+                        char msg[24];
+                        snprintf(msg, sizeof(msg), "X%g Mult", (double)g_game_state.jokers.jokers[j_idx].param1 / 100.0);
+                        event_add_show_text_joker(j_idx, SCORE_NUMBER_TEXT_RED, msg, 30);
+                    }
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
+                }
                 break;
             }
             default:
@@ -3055,7 +4109,26 @@ bool automated_event_open_booster()
 
     AUTO_EVENT_STAGE()
     {
-        g_game_state.wealth -= game_util_get_booster_price(&(g_game_state.shop.boosters[g_game_state.highlighted_item].booster));
+        bool from_tag = (g_automated_event->params[0] == 1);
+        if (!from_tag)
+        {
+            g_game_state.wealth -= game_util_get_shop_booster_buy_price(g_game_state.highlighted_item);
+            shop_inflate(&g_game_state);
+        }
+
+        // Hallucination: 1 in 2 chance to create a Tarot when any Booster Pack opens
+        // (Blueprint/Brainstorm compatible)
+        for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+        {
+            if (game_util_get_joker_type(i) == JOKER_TYPE_HALLUCINATION &&
+                game_util_has_room_in_consumables() &&
+                game_util_chance_occurs(1, 2))
+            {
+                game_add_random_tarot_consumable();
+                event_add_pop_joker(i, 30);
+                event_add_show_text_joker(i, SCORE_NUMBER_TEXT_TAROT, "+1 Tarot", 30);
+            }
+        }
 
         game_util_copy_deck(&g_game_state.full_deck, &g_game_state.current_deck);
         game_util_shuffle_deck(&g_game_state.current_deck);
@@ -3069,11 +4142,20 @@ bool automated_event_open_booster()
 
     AUTO_EVENT_STAGE()
     {
-        g_game_state.shop.opened_booster.type = g_game_state.shop.boosters[g_game_state.highlighted_item].booster.type;
-        g_game_state.shop.opened_booster.size = g_game_state.shop.boosters[g_game_state.highlighted_item].booster.size;
+        bool from_tag = (g_automated_event->params[0] == 1);
+        if (from_tag)
+        {
+            g_game_state.shop.opened_booster.type = g_automated_event->params[1];
+            g_game_state.shop.opened_booster.size = g_automated_event->params[2];
+        }
+        else
+        {
+            g_game_state.shop.opened_booster.type = g_game_state.shop.boosters[g_game_state.highlighted_item].booster.type;
+            g_game_state.shop.opened_booster.size = g_game_state.shop.boosters[g_game_state.highlighted_item].booster.size;
 
-        g_game_state.shop.boosters[g_game_state.highlighted_item].available = false;
-        g_game_state.shop.booster_count--;
+            g_game_state.shop.boosters[g_game_state.highlighted_item].available = false;
+            g_game_state.shop.booster_count--;
+        }
 
         if (g_game_state.shop.opened_booster.type == BOOSTER_PACK_TYPE_ARCANA ||
             g_game_state.shop.opened_booster.type == BOOSTER_PACK_TYPE_SPECTRAL)
@@ -3149,15 +4231,6 @@ bool automated_event_add_booster_card()
             card->rank = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.rank;
             card->suit = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.suit;
             game_add_card_to_full_deck(card);
-
-            if (card->enhancement == CARD_ENHANCEMENT_GOLD)
-            {
-                g_joker_types[JOKER_TYPE_GOLDEN_TICKET].enabled = true;
-            }
-            else if (card->enhancement == CARD_ENHANCEMENT_LUCKY)
-            {
-                g_joker_types[JOKER_TYPE_LUCKY_CAT].enabled = true;
-            }
         }
 
         g_game_state.stats.cards_purchased++;
@@ -3169,8 +4242,7 @@ bool automated_event_add_booster_card()
         // Check if all items picked
         if (g_game_state.shop.booster_total_items - g_game_state.shop.booster_item_count == (g_game_state.shop.opened_booster.size == BOOSTER_PACK_SIZE_MEGA ? 2 : 1))
         {
-            g_game_state.highlighted_item = 0;
-            game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+            game_finish_booster_pack();
         }
     }
 

@@ -2,27 +2,43 @@
 
 void game_input_update_joker(bool no_input)
 {
-    if (input_was_button_released(INPUT_BUTTON_CROSS) && g_game_state.moving_card)
-    {
-        g_game_state.moving_card = false;
-    }
-
     if (!no_input)
     {
+        if (g_game_state.moving_card && g_game_state.reorder_zone == EVENT_CARD_LOCATION_JOKER)
+        {
+            if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
+            {
+                game_reorder_step(1);
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_LEFT))
+            {
+                game_reorder_step(-1);
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_CROSS))
+            {
+                game_reorder_confirm();
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_CIRCLE))
+            {
+                game_reorder_cancel();
+            }
+            return;
+        }
+
+        if (input_was_button_pressed(INPUT_BUTTON_CROSS))
+        {
+            if (g_game_state.jokers.joker_count > 1)
+            {
+                game_reorder_begin(EVENT_CARD_LOCATION_JOKER, g_game_state.highlighted_item);
+            }
+            return;
+        }
+
         if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
         {
             if (g_game_state.highlighted_item < g_game_state.jokers.joker_count - 1)
             {
-                if (input_is_button_down(INPUT_BUTTON_CROSS))
-                {
-                    g_game_state.moving_card = true;
-                    g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item + 1, EVENT_CARD_LOCATION_JOKER);
-                }
-                else
-                {
-                    g_game_state.highlighted_item++;
-                }
+                g_game_state.highlighted_item++;
             }
             else
             {
@@ -37,22 +53,8 @@ void game_input_update_joker(bool no_input)
         {
             if (g_game_state.highlighted_item > 0)
             {
-                if (input_is_button_down(INPUT_BUTTON_CROSS))
-                {
-                    g_game_state.moving_card = true;
-                    g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item - 1, EVENT_CARD_LOCATION_JOKER);
-                }
-                else
-                {
-                    g_game_state.highlighted_item--;
-                }
+                g_game_state.highlighted_item--;
             }
-        }
-
-        if (input_was_button_pressed(INPUT_BUTTON_CROSS))
-        {
-            g_game_state.cross_pressed = true;
         }
 
         if (input_was_button_pressed(INPUT_BUTTON_LEFT_TRIGGER))
@@ -93,43 +95,50 @@ void game_input_update_joker(bool no_input)
 
 void game_input_update_consumables(bool no_input)
 {
-    if (input_was_button_released(INPUT_BUTTON_CROSS) && g_game_state.moving_card)
-    {
-        g_game_state.moving_card = false;
-    }
-
     if (!no_input)
     {
+        if (g_game_state.moving_card && g_game_state.reorder_zone == EVENT_CARD_LOCATION_CONSUMABLES)
+        {
+            if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
+            {
+                game_reorder_step(1);
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_LEFT))
+            {
+                game_reorder_step(-1);
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_CROSS))
+            {
+                game_reorder_confirm();
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_CIRCLE))
+            {
+                game_reorder_cancel();
+            }
+            return;
+        }
+
+        if (input_was_button_pressed(INPUT_BUTTON_CROSS))
+        {
+            if (g_game_state.consumables.item_count > 1)
+            {
+                game_reorder_begin(EVENT_CARD_LOCATION_CONSUMABLES, g_game_state.highlighted_item);
+            }
+            return;
+        }
+
         if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
         {
             if (g_game_state.highlighted_item < g_game_state.consumables.item_count - 1)
             {
-                if (input_is_button_down(INPUT_BUTTON_CROSS))
-                {
-                    g_game_state.moving_card = true;
-                    g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item + 1, EVENT_CARD_LOCATION_CONSUMABLES);
-                }
-                else
-                {
-                    g_game_state.highlighted_item++;
-                }
+                g_game_state.highlighted_item++;
             }
         }
         else if (input_was_button_pressed(INPUT_BUTTON_LEFT))
         {
             if (g_game_state.highlighted_item > 0)
             {
-                if (input_is_button_down(INPUT_BUTTON_CROSS))
-                {
-                    g_game_state.moving_card = true;
-                    g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item - 1, EVENT_CARD_LOCATION_CONSUMABLES);
-                }
-                else
-                {
-                    g_game_state.highlighted_item--;
-                }
+                g_game_state.highlighted_item--;
             }
             else
             {
@@ -139,11 +148,6 @@ void game_input_update_consumables(bool no_input)
                     g_game_state.highlighted_item = g_game_state.jokers.joker_count - 1;
                 }
             }
-        }
-
-        if (input_was_button_pressed(INPUT_BUTTON_CROSS))
-        {
-            g_game_state.cross_pressed = true;
         }
 
         if (input_was_button_pressed(INPUT_BUTTON_LEFT_TRIGGER))
@@ -176,14 +180,42 @@ void game_input_update_consumables(bool no_input)
 
 void game_input_update_hand(bool no_input)
 {
-    if (input_was_button_released(INPUT_BUTTON_CROSS) && g_game_state.moving_card)
-    {
-        g_game_state.moving_card = false;
-    }
-
     if (!no_input)
     {
         g_game_state.show_highlighted_card = true;
+
+        if (g_game_state.moving_card && g_game_state.reorder_zone == EVENT_CARD_LOCATION_HAND)
+        {
+            if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
+            {
+                game_reorder_step(1);
+            }
+            else if (input_was_button_pressed(INPUT_BUTTON_LEFT))
+            {
+                game_reorder_step(-1);
+            }
+            // releasing Cross drops a hold-Cross drag; a press drops an R pick-up
+            else if (input_was_button_pressed(INPUT_BUTTON_CROSS) || input_was_button_released(INPUT_BUTTON_CROSS) ||
+                     input_was_button_pressed(INPUT_BUTTON_RIGHT_TRIGGER))
+            {
+                game_reorder_confirm();
+            }
+            // on release, so the Circle release cannot reach "deselect all" below once the pick-up is over
+            else if (input_was_button_released(INPUT_BUTTON_CIRCLE))
+            {
+                game_reorder_cancel();
+            }
+            return;
+        }
+
+        if (input_was_button_pressed(INPUT_BUTTON_RIGHT_TRIGGER))
+        {
+            if (g_game_state.hand.card_count > 1)
+            {
+                game_reorder_begin(EVENT_CARD_LOCATION_HAND, g_game_state.highlighted_item);
+            }
+            return;
+        }
 
         if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
         {
@@ -191,9 +223,11 @@ void game_input_update_hand(bool no_input)
             {
                 if (input_is_button_down(INPUT_BUTTON_CROSS))
                 {
-                    g_game_state.moving_card = true;
                     g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item + 1, EVENT_CARD_LOCATION_HAND);
+                    if (game_reorder_begin(EVENT_CARD_LOCATION_HAND, g_game_state.highlighted_item))
+                    {
+                        game_reorder_step(1);
+                    }
                 }
                 else
                 {
@@ -213,9 +247,11 @@ void game_input_update_hand(bool no_input)
             {
                 if (input_is_button_down(INPUT_BUTTON_CROSS))
                 {
-                    g_game_state.moving_card = true;
                     g_game_state.cross_pressed = false;
-                    automated_event_set(AUTOMATED_EVENT_HAND_CARD_SWAP, 3, g_game_state.highlighted_item, g_game_state.highlighted_item - 1, EVENT_CARD_LOCATION_HAND);
+                    if (game_reorder_begin(EVENT_CARD_LOCATION_HAND, g_game_state.highlighted_item))
+                    {
+                        game_reorder_step(-1);
+                    }
                 }
                 else
                 {
@@ -240,11 +276,13 @@ void game_input_update_hand(bool no_input)
             g_game_state.cross_pressed = false;
             if (!g_game_state.moving_card)
             {
-                if (g_game_state.hand.cards[g_game_state.highlighted_item]->selected ||
-                    (!g_game_state.hand.cards[g_game_state.highlighted_item]->selected && g_game_state.selected_cards_count < 5))
+                struct Card *hl = g_game_state.hand.cards[g_game_state.highlighted_item];
+                if ((hl->selected && !hl->forced_selection) ||
+                    (!hl->selected && g_game_state.selected_cards_count < 5))
                 {
-                    g_game_state.hand.cards[g_game_state.highlighted_item]->selected = !g_game_state.hand.cards[g_game_state.highlighted_item]->selected;
-                    if (g_game_state.hand.cards[g_game_state.highlighted_item]->selected)
+                    hl->selected = !hl->selected;
+                    audio_play_sfx(hl->selected ? SFX_CARD_SELECT : SFX_CARD_DESELECT, 1.0f);
+                    if (hl->selected)
                     {
                         g_game_state.selected_cards_count++;
                     }
@@ -291,8 +329,7 @@ void game_input_update_hand(bool no_input)
             }
             else if (g_game_state.stage == GAME_STAGE_SHOP && g_game_state.sub_stage == GAME_SUBSTAGE_SHOP_BOOSTER_HAND)
             {
-                g_game_state.highlighted_item = 0;
-                game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+                game_finish_booster_pack();
             }
         }
         else if (input_was_button_released(INPUT_BUTTON_SQUARE))
@@ -309,14 +346,34 @@ void game_input_update_hand(bool no_input)
         }
         else if (input_was_button_released(INPUT_BUTTON_CIRCLE))
         {
+            struct Card *cards[5];
+            int sel = 0;
             for (int i = 0; i < g_game_state.hand.card_count; i++)
             {
-                g_game_state.hand.cards[i]->selected = false;
+                if (!g_game_state.hand.cards[i]->forced_selection)
+                {
+                    g_game_state.hand.cards[i]->selected = false;
+                }
+                else if (g_game_state.hand.cards[i]->selected && sel < 5)
+                {
+                    cards[sel++] = g_game_state.hand.cards[i];
+                }
             }
-            g_game_state.selected_cards_count = 0;
-            g_game_state.current_poker_hand = GAME_POKER_HAND_NONE;
-            g_game_state.current_base_chips = 0;
-            g_game_state.current_base_mult = 0;
+            g_game_state.selected_cards_count = sel;
+            if (sel == 0)
+            {
+                g_game_state.current_poker_hand = GAME_POKER_HAND_NONE;
+                g_game_state.current_base_chips = 0;
+                g_game_state.current_base_mult = 0;
+            }
+            else
+            {
+                int scoring_cards[5];
+                int scoring_cards_count = 0;
+                g_game_state.current_poker_hand = game_get_selected_poker_hand(cards, sel, scoring_cards, &scoring_cards_count);
+                g_game_state.current_base_chips = g_game_state.poker_hand_base_chips[g_game_state.current_poker_hand];
+                g_game_state.current_base_mult = g_game_state.poker_hand_base_mult[g_game_state.current_poker_hand];
+            }
             game_set_card_hand_positions();
         }
 
@@ -360,7 +417,18 @@ void game_input_update_blind(bool no_input)
         if (input_was_button_pressed(INPUT_BUTTON_CROSS))
         {
             // Start Blind
+            audio_play_sfx(SFX_BUTTON, 1.0f);
             automated_event_push(AUTOMATED_EVENT_SELECT_BLIND, 0);
+        }
+        else if (input_was_button_pressed(INPUT_BUTTON_SQUARE))
+        {
+            // Director's Cut / Retcon: Reroll Boss Blind ($10)
+            game_reroll_boss_blind();
+        }
+        else if (input_was_button_pressed(INPUT_BUTTON_TRIANGLE))
+        {
+            // Skip Small/Big Blind for its Tag
+            game_skip_blind();
         }
 
         if (input_was_button_pressed(INPUT_BUTTON_UP))
@@ -394,6 +462,7 @@ void game_input_update_cash_out(bool no_input)
     {
         if (input_was_button_pressed(INPUT_BUTTON_CROSS))
         {
+            audio_play_sfx(SFX_COIN2, 1.0f);
             g_game_state.wealth += g_game_state.cash_out_value;
 
             game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
@@ -502,7 +571,12 @@ void game_input_update_shop_reroll(bool no_input)
         }
         else if (input_was_button_pressed(INPUT_BUTTON_DOWN))
         {
-            if (g_game_state.shop.booster_count > 0)
+            if (g_game_state.shop.voucher_count > 0)
+            {
+                g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_VOUCHERS;
+                g_game_state.highlighted_item = game_util_get_first_shop_voucher_index();
+            }
+            else if (g_game_state.shop.booster_count > 0)
             {
                 g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_BOOSTERS;
                 g_game_state.highlighted_item = game_util_get_first_shop_booster_index();
@@ -544,7 +618,12 @@ void game_input_update_shop_singles(bool no_input)
         }
         else if (input_was_button_pressed(INPUT_BUTTON_DOWN))
         {
-            if (g_game_state.shop.booster_count > 0)
+            if (g_game_state.shop.voucher_count > 0)
+            {
+                g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_VOUCHERS;
+                g_game_state.highlighted_item = game_util_get_first_shop_voucher_index();
+            }
+            else if (g_game_state.shop.booster_count > 0)
             {
                 g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_BOOSTERS;
                 g_game_state.highlighted_item = game_util_get_first_shop_booster_index();
@@ -657,7 +736,15 @@ void game_input_update_shop_boosters(bool no_input)
             }
             else
             {
-                g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_RUN_INFO;
+                if (g_game_state.shop.voucher_count > 0)
+                {
+                    g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_VOUCHERS;
+                    g_game_state.highlighted_item = game_util_get_first_shop_voucher_index();
+                }
+                else
+                {
+                    g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_RUN_INFO;
+                }
             }
         }
 
@@ -665,6 +752,60 @@ void game_input_update_shop_boosters(bool no_input)
         {
             game_buy_booster();
         }
+    }
+}
+
+void game_input_update_shop_vouchers(bool no_input)
+{
+    if (no_input) return;
+
+    if (input_was_button_pressed(INPUT_BUTTON_UP))
+    {
+        g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_REROLL;
+        g_game_state.highlighted_item = 0;
+    }
+    else if (input_was_button_pressed(INPUT_BUTTON_RIGHT))
+    {
+        int next = -1;
+        for (int i = g_game_state.highlighted_item + 1; i < g_game_state.shop.total_vouchers; i++)
+        {
+            if (g_game_state.shop.vouchers[i].available) { next = i; break; }
+        }
+        if (next >= 0)
+        {
+            g_game_state.highlighted_item = next;
+        }
+        else if (g_game_state.shop.booster_count > 0)
+        {
+            g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_SHOP_BOOSTERS;
+            g_game_state.highlighted_item = game_util_get_first_shop_booster_index();
+        }
+        else
+        {
+            g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_DECK;
+        }
+    }
+    else if (input_was_button_pressed(INPUT_BUTTON_LEFT))
+    {
+        int prev = -1;
+        for (int i = g_game_state.highlighted_item - 1; i >= 0; i--)
+        {
+            if (g_game_state.shop.vouchers[i].available) { prev = i; break; }
+        }
+        if (prev >= 0)
+        {
+            g_game_state.highlighted_item = prev;
+        }
+        else
+        {
+            g_game_state.input_focused_zone = INPUT_FOCUSED_ZONE_RUN_INFO;
+        }
+    }
+
+    if (input_was_button_pressed(INPUT_BUTTON_RIGHT_TRIGGER) ||
+        input_was_button_pressed(INPUT_BUTTON_CROSS))
+    {
+        game_buy_voucher();
     }
 }
 
@@ -735,8 +876,7 @@ void game_input_update_booster_items(bool no_input)
 
     if (input_was_button_pressed(INPUT_BUTTON_TRIANGLE))
     {
-        g_game_state.highlighted_item = 0;
-        game_go_to_stage(GAME_STAGE_SHOP, GAME_SUBSTAGE_SHOP_MAIN);
+        game_finish_booster_pack();
     }
 
     if (input_was_button_pressed(INPUT_BUTTON_RIGHT_TRIGGER))
@@ -800,7 +940,15 @@ void game_input_update_you_win_panel(bool no_input)
 
     if (input_was_button_pressed(INPUT_BUTTON_CROSS))
     {
-        game_restart_game();
+        audio_play_sfx(SFX_BUTTON, 1.0f);
+        menu_open_new_run();
+    }
+    else if (input_was_button_pressed(INPUT_BUTTON_CIRCLE))
+    {
+        // Endless Mode: carry on with the normal cash out, then ante 9+
+        stake_begin_endless(&g_game_state);
+        game_go_to_stage(GAME_STAGE_INGAME, GAME_SUBSTAGE_INGAME_WON);
+        automated_event_set(AUTOMATED_EVENT_CASH_OUT, 0);
     }
 }
 
@@ -810,7 +958,8 @@ void game_input_update_game_over_panel(bool no_input)
 
     if (input_was_button_pressed(INPUT_BUTTON_CROSS))
     {
-        game_restart_game();
+        audio_play_sfx(SFX_BUTTON, 1.0f);
+        menu_open_new_run();
     }
 }
 
@@ -975,9 +1124,22 @@ void game_input_update_deck_info(bool no_input)
     }
 }
 
+// L/R flip the run info tabs: 0 poker hands, 1 blinds, 2 vouchers
+#define RUN_INFO_TAB_COUNT 3
+
+static void game_input_run_info_tabs()
+{
+    int delta = input_was_button_pressed(INPUT_BUTTON_RIGHT_TRIGGER) - input_was_button_pressed(INPUT_BUTTON_LEFT_TRIGGER);
+    if (delta == 0) return;
+    g_run_info_tab = flow_wrap(g_run_info_tab, delta, RUN_INFO_TAB_COUNT);
+    audio_play_sfx(SFX_HIGHLIGHT1, 1.0f);
+}
+
 void game_input_update_run_info(bool no_input)
 {
     if (no_input) return;
+
+    game_input_run_info_tabs();
 
     if (input_was_button_pressed(INPUT_BUTTON_CROSS))
     {
@@ -1021,14 +1183,20 @@ void game_input_update_run_info_close(bool no_input)
 {
     if (no_input) return;
 
+    game_input_run_info_tabs();
+
     if (input_was_button_pressed(INPUT_BUTTON_CROSS))
     {
+        audio_play_sfx(SFX_BUTTON, 1.0f);
         game_go_back_to_previous_stage();
     }
 }
 
 void game_input_update(bool no_input)
 {
+    int zone = g_game_state.input_focused_zone;
+    int highlighted = g_game_state.highlighted_item;
+
     switch(g_game_state.input_focused_zone)
     {
         case INPUT_FOCUSED_ZONE_HAND:
@@ -1067,6 +1235,9 @@ void game_input_update(bool no_input)
         case INPUT_FOCUSED_ZONE_SHOP_BOOSTERS:
             game_input_update_shop_boosters(no_input);
             break;
+        case INPUT_FOCUSED_ZONE_SHOP_VOUCHERS:
+            game_input_update_shop_vouchers(no_input);
+            break;
         case INPUT_FOCUSED_ZONE_CONSUMABLES:
             game_input_update_consumables(no_input);
             break;
@@ -1101,5 +1272,13 @@ void game_input_update(bool no_input)
     if (g_game_state.sub_stage == GAME_SUBSTAGE_DECK_INFO)
     {
         game_input_update_deck_info(no_input);
+    }
+
+    // hover cue: only when the d-pad itself moved the cursor, not when the game moved it
+    bool dpad = input_was_button_pressed(INPUT_BUTTON_LEFT) || input_was_button_pressed(INPUT_BUTTON_RIGHT) ||
+                input_was_button_pressed(INPUT_BUTTON_UP) || input_was_button_pressed(INPUT_BUTTON_DOWN);
+    if (!no_input && dpad && (zone != g_game_state.input_focused_zone || highlighted != g_game_state.highlighted_item))
+    {
+        audio_play_sfx(SFX_HIGHLIGHT1, 1.0f);
     }
 }

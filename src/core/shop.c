@@ -1,4 +1,5 @@
 #include "shop.h"
+#include "decks.h"
 
 // core/shop.c
 
@@ -16,8 +17,20 @@ int shop_edition_surcharge(int edition)
     return 0;
 }
 
+static int s_inflation;
+
+void shop_set_inflation(int inflation) { s_inflation = inflation > 0 ? inflation : 0; }
+
+void shop_inflate(struct GameState *state)
+{
+    state->inflation = MIN(127, MAX(0, state->inflation) + challenge_inflation_step(challenge_active()));
+    shop_set_inflation(state->inflation);
+}
+
 int shop_apply_discount(int price, int discount_percent)
 {
+    if (price == 0) return 0;   // Astronomer free items
+    price += s_inflation;
     if (discount_percent <= 0) return price;
 
     return MAX(1, (int)floor((double)(price + 0.5) * (100.0 - (double)discount_percent) / 100.0));

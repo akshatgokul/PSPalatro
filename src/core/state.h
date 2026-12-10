@@ -36,6 +36,10 @@ struct Settings
     bool overclock;
     int ante_score_scaling;
     int speed;
+    int deck;
+    int stake;
+    bool high_contrast;     // load 8BitDeck_opt2.png (applies on next launch)
+    bool unlock_all;        // all decks/stakes selectable; off = stakes unlock by winning
 };
 
 extern struct Settings g_settings;
@@ -129,6 +133,11 @@ struct Card
     uint8_t enhancement, edition, seal;
 
     bool selected;
+    bool debuffed;
+    bool face_down;
+    bool played_this_ante;
+    bool forced_selection;
+    bool perma_debuff;              // Double or Nothing: scored cards stay debuffed for the run (saved in the played_this_ante byte)
 };
 
 #define MAX_CARDS  1024
@@ -336,10 +345,20 @@ struct Joker
     uint8_t edition;
 
     int param1;
-    int repeat;
+    int param2;                 // second counter (Yorick discards left, Castle suit); see core/jokers.h
 
     int value;
     int sell_bonus;
+
+    bool debuffed;
+    bool face_down;
+
+    // Stake stickers (v1.0.1o)
+    bool eternal;
+    bool perishable;
+    int perish_tally;
+    bool rental;
+    bool pinned;                // challenge joker: stays leftmost, cannot be reordered
 };
 
 #define MAX_JOKERS  1024
@@ -384,6 +403,7 @@ struct Planet
     struct DrawObject draw;
     uint8_t type;
     int edition;
+    int sell_bonus;
 };
 
 #define TAROT_TYPE_FOOL             0
@@ -429,6 +449,49 @@ struct Tarot
     struct DrawObject draw;
     uint8_t type;
     int edition;
+    int sell_bonus;
+};
+
+#define SPECTRAL_TYPE_FAMILIAR      0
+#define SPECTRAL_TYPE_GRIM          1
+#define SPECTRAL_TYPE_INCANTATION   2
+#define SPECTRAL_TYPE_TALISMAN      3
+#define SPECTRAL_TYPE_AURA          4
+#define SPECTRAL_TYPE_WRAITH        5
+#define SPECTRAL_TYPE_SIGIL         6
+#define SPECTRAL_TYPE_OUIJA         7
+#define SPECTRAL_TYPE_ECTOPLASM     8
+#define SPECTRAL_TYPE_IMMOLATE      9
+#define SPECTRAL_TYPE_ANKH          10
+#define SPECTRAL_TYPE_DEJA_VU       11
+#define SPECTRAL_TYPE_HEX           12
+#define SPECTRAL_TYPE_TRANCE        13
+#define SPECTRAL_TYPE_MEDIUM        14
+#define SPECTRAL_TYPE_CRYPTID       15
+#define SPECTRAL_TYPE_SOUL          16  // hidden: only via the 0.3% soul roll
+#define SPECTRAL_TYPE_BLACK_HOLE    17  // hidden: only via the 0.3% soul roll
+
+#define SPECTRAL_TYPE_COUNT         18
+#define SPECTRAL_TYPE_POOL_COUNT    16  // regular pool excludes the two hidden ones
+
+#define HINT_SPECTRAL_TYPE_LENGTH   4
+
+struct SpectralType
+{
+    uint8_t type;
+    const char *name;
+    int u, v;
+    const char *hint_lines[HINT_SPECTRAL_TYPE_LENGTH];
+};
+
+extern struct SpectralType g_spectral_types[SPECTRAL_TYPE_COUNT];
+
+struct Spectral
+{
+    struct DrawObject draw;
+    uint8_t type;
+    int edition;
+    int sell_bonus;
 };
 
 #define BOOSTER_PACK_TYPE_STANDARD  0
@@ -568,6 +631,7 @@ extern struct BlindType g_blind_types[GAME_BLIND_TYPE_COUNT];
 #define SCORE_NUMBER_MULT_MULT  2
 #define SCORE_NUMBER_ADD_MONEY  3
 #define SCORE_NUMBER_AGAIN      4
+#define SCORE_POPUP_COUNT       4   // ring of simultaneous popups
 
 #define MAX_ITEM_TYPES  20
 
@@ -584,7 +648,8 @@ enum ItemType
     ITEM_TYPE_JOKER,
     ITEM_TYPE_CARD,
     ITEM_TYPE_TAROT,
-    ITEM_TYPE_PLANET
+    ITEM_TYPE_PLANET,
+    ITEM_TYPE_SPECTRAL
 };
 
 #define MAX_CONSUMABLES 100
@@ -595,15 +660,43 @@ struct Consumables
         enum ItemType type;
         struct Planet planet;
         struct Tarot tarot;
+        struct Spectral spectral;
     } items[MAX_CONSUMABLES];
     int item_count;
 };
 
 #define MAX_BOOSTERS    30
+#define MAX_SHOP_VOUCHERS 8
+#define VOUCHER_TYPE_COUNT 32
+#define TAG_TYPE_COUNT 24
+#define DECK_TYPE_COUNT 15
+#define STAKE_COUNT 8
+#define MAX_ACTIVE_TAGS 32
+#define MAX_PENDING_TAG_PACKS 16
+
+struct ShopVoucher
+{
+    bool available;
+    int type;
+    struct DrawObject draw;
+};
+
+struct ActiveTag
+{
+    int type;
+    int orbital_hand; // only used for TAG_ORBITAL
+};
+
+struct PendingBooster
+{
+    int type;
+    int size;
+};
 
 struct Item
 {
     bool available;
+    bool free_override;
     enum ItemType type;
     union
     {
@@ -611,7 +704,23 @@ struct Item
         struct Card card;
         struct Planet planet;
         struct Tarot tarot;
+        struct Spectral spectral;
     } info;
+};
+
+struct BlindState
+{
+    bool disabled;
+    bool triggered;
+    bool prepped;
+    uint32_t eye_hands_played_mask;
+    int mouth_only_hand;
+    int ox_most_played_hand;
+    int discards_sub;
+    int hands_sub;
+    bool manacle_active;
+    double chip_target_mult;
+    bool boss_used[GAME_BLIND_TYPE_COUNT];
 };
 
 struct GameState
@@ -623,6 +732,8 @@ struct GameState
     struct CardReferences current_deck;
     struct CardReferences hand, played_hand;
     int base_hand_size;
+    int run_hand_size_modifier;   // Ouija/Ectoplasm, cumulative for the run
+    int ectoplasm_uses;           // vanilla ecto_minus - 1: n-th Ectoplasm costs n hand size
     int ante, blind, round, total_hands, total_discards;
     int wealth;
     int joker_slots;
@@ -658,6 +769,7 @@ struct GameState
         INPUT_FOCUSED_ZONE_DECK_INFO_CARD ,
         INPUT_FOCUSED_ZONE_RUN_INFO_CLOSE ,
         INPUT_FOCUSED_ZONE_RUN_INFO       ,
+        INPUT_FOCUSED_ZONE_SHOP_VOUCHERS  ,
     } input_focused_zone, previous_input_focused_zone;
 
     // ingame
@@ -682,12 +794,42 @@ struct GameState
     int cash_out_value;
     int cash_out_blind;
     int cash_out_hands;
+    int cash_out_discards;
     int cash_out_interest;
     int cash_out_jokers;
     bool cash_out_done;
 
     int hands_played_in_round;
     int discards_used_in_round;
+    int poker_hands_played_this_round[GAME_POKER_HAND_COUNT];
+    int double_tags;
+    bool first_hand_drawn;
+    struct BlindState blind_state;
+
+    // vouchers
+    bool vouchers_owned[VOUCHER_TYPE_COUNT];
+    int current_ante_voucher;
+    bool boss_rerolled_this_ante;
+
+    // tags & skips
+    struct ActiveTag blind_tags[2]; // 0 = Small Blind, 1 = Big Blind
+    struct ActiveTag active_tags[MAX_ACTIVE_TAGS];
+    int active_tag_count;
+    int skips;
+    int temp_hand_size_bonus;       // Juggle Tag: cleared at end of round
+    bool shop_d6_active;            // D6 Tag: base reroll is $0 for current shop
+    struct PendingBooster pending_tag_packs[MAX_PENDING_TAG_PACKS];
+    int pending_tag_pack_count;
+    bool in_tag_pack;
+    int cash_out_tags;
+
+    // decks & stakes
+    int selected_deck;
+    int selected_stake;
+    int challenge;                  // -1 = none, else index into g_challenges (core/challenges.h)
+    int inflation;                  // Inflation challenge: +1 to every shop price per buy / pack open (saved in the ext live byte, cap 127)
+    bool endless;                   // You Win panel answered with Endless Mode
+    uint8_t joker_pool_flags;       // bit 0: gros_michel_extinct, mirrored from g_joker_types[CAVENDISH].enabled (game.c packs/unpacks)
 
     struct
     {
@@ -700,6 +842,7 @@ struct GameState
         struct
         {
             bool available;
+            bool free_override;
             struct BoosterPack booster;
         } boosters[MAX_BOOSTERS];
         int booster_count;
@@ -711,6 +854,9 @@ struct GameState
         struct Item booster_items[MAX_ITEM_TYPES];
         int booster_item_count;
         int booster_total_items;
+        struct ShopVoucher vouchers[MAX_SHOP_VOUCHERS];
+        int voucher_count;
+        int total_vouchers;
     } shop;
 
     // graphics
@@ -721,19 +867,24 @@ struct GameState
         char text[32];
         struct Card *card;
         struct Joker *joker;
+        bool fixed;     // joker popups copy their position (the joker may be removed)
+        float x, y;
         double text_scale;
         double back_quad_scale;
         double back_quad_angle;
-    } score_number;
+    } score_number[SCORE_POPUP_COUNT];
 
     bool show_highlighted_card;
     float cash_out_panel_y;
 
     bool moving_card;
+    int reorder_zone;
+    int reorder_origin;
     bool cross_pressed;
 
     int last_used_consumable_item_type;
     int last_used_consumable_tarot_planet_type;
+    int tarots_used;
 
     struct
     {
@@ -744,12 +895,16 @@ struct GameState
         int most_played_poker_hand;
         int cards_purchased;
         int times_rerolled;
+        int hands_played_total;
+        int unused_discards_total;
     } stats;
 
 
     bool flush_five_enabled;
     bool flush_house_enabled;
     bool five_of_a_kind_enabled;
+
+    bool snapshot_live;             // save marker (core/save.c): taken mid-stage, resume in place instead of re-running the stage set-up
 
     struct
     {

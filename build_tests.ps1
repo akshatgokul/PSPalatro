@@ -16,7 +16,17 @@ $core = @(
     "..\src\core\shop.c",
     "..\src\core\cashout.c",
     "..\src\core\scoring.c",
-    "..\src\core\save.c"
+    "..\src\core\spectral.c",
+    "..\src\core\jokers.c",
+    "..\src\core\blinds.c",
+    "..\src\core\vouchers.c",
+    "..\src\core\tags.c",
+    "..\src\core\decks.c",
+    "..\src\core\stakes.c",
+    "..\src\core\save.c",
+    "..\src\core\audio_mix.c",
+    "..\src\core\flow.c",
+    "..\src\core\profile.c"
 )
 $tests = @(
     "test_main.c",
@@ -25,7 +35,16 @@ $tests = @(
     "test_pricing.c",
     "test_save.c",
     "test_cashout.c",
-    "test_scoring.c"
+    "test_scoring.c",
+    "test_spectrals.c",
+    "test_jokers.c",
+    "test_blinds.c",
+    "test_vouchers.c",
+    "test_tags.c",
+    "test_decks.c",
+    "test_stakes.c",
+    "test_audio.c",
+    "test_flow.c"
 )
 
 & $gcc -Wall -Wextra -Wno-unused-parameter -O2 -std=c99 -I..\src -o tests_run.exe @core @tests -lm

@@ -1,7 +1,14 @@
 #include "global.h"
+#include "draw_ui.h"
+#include "platform.h"
+#include "core/texcache.h"
+#include <zip.h>
+#include <sys/stat.h>
 #define STBI_NO_THREAD_LOCALS
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#define STB_TRUETYPE_IMPLEMENTATION
+#include <stb_truetype.h>
 
 struct Vertex
 {
@@ -16,14 +23,41 @@ void *g_frame_buffer_2;
 
 void *g_last_frame_buffer;
 
-#define MAX_QUADS 100
+// One display list per frame; vertices live in a static array that the GE reads while the CPU
+// keeps filling it (GU_DIRECT: every draw call moves the stall address). When the array is full
+// the list is executed and restarted, so the array never overflows.
+#define VERTEX_CAPACITY     8192
+#define VERTEX_FORMAT       (GU_COLOR_8888 | GU_TEXTURE_16BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D)
 
 static unsigned int __attribute__((aligned(16))) g_draw_list[262144];
-static struct Vertex __attribute__((aligned(16))) g_vertex_array[2000 * 2];
-static int g_vertex_array_pos = 0;
+static struct Vertex __attribute__((aligned(16))) g_vertex_array[VERTEX_CAPACITY];
+static int g_batch_start = 0;       // first vertex of the open batch
+static int g_batch_count = 0;       // vertices in the open batch
+static int g_batch_prim = GU_SPRITES;
 
-struct Vertex *g_quad_vertices;
-static int g_current_quad = 0;
+#ifdef DEBUG
+static struct GraphicsFrameStats g_stats, g_stats_last;
+static uint64_t g_time_frame_end, g_time_begin;
+static uint32_t g_frame_us_history[120];
+static int g_frame_us_pos;
+#define STAT(field, n) (g_stats.field += (n))
+#else
+#define STAT(field, n) ((void)0)
+#endif
+
+static void gu_start()
+{
+    sceGuStart(GU_DIRECT, g_draw_list);
+    g_batch_start = 0;
+    g_batch_count = 0;
+}
+
+static void gu_finish()
+{
+    sceKernelDcacheWritebackInvalidateAll();
+    sceGuFinish();
+    sceGuSync(0, 0);
+}
 
 struct Texture
 {
@@ -34,30 +68,39 @@ struct Texture
     int format;
 };
 
+struct Glyph
+{
+    int8_t x0, y0, w, h, adv;
+};
+
 struct Font
 {
     bool in_use;
     int texture;
-    int width, height;
+    int width, height;          // atlas cell size
     int length_x, length_y;
+    int cap_height;             // used for vertical centring
+    struct Glyph *glyphs;       // NULL for fixed-width bitmap fonts
+    bool shadow;
+    int scale;                  // integer draw scale (an alias of another font's atlas when > 1)
 };
 
-#define MAX_TEXTURES    32
+#define MAX_TEXTURES    64
 #define MAX_FONTS       5
 
 struct Texture g_textures[MAX_TEXTURES];
 int g_texture_count = 0;
 
 struct Font g_fonts[MAX_FONTS];
+
+// Status banner (platform.h). Slot 1 is the boot bitmap font until m6x11plus loads.
+static int g_banner_font = 1;
+static char g_banner_text[96];
+static int g_banner_frames = 0;
 int g_font_count = 0;
 
 int g_allocated_graphic_bytes = 0;
 
-#define GU_START()   sceGuStart(GU_DIRECT, g_draw_list); g_vertex_array_pos = 0; g_quad_vertices = g_vertex_array; // printf("GU_START\n");
-#define GU_FINISH()  sceKernelDcacheWritebackInvalidateAll(); sceGuFinish(); sceGuSync(0,0); // printf("GU_FINISH\n");
-#define GU_DRAW_ARRAY_QUADS()   sceKernelDcacheWritebackInvalidateAll(); sceGumDrawArray(GU_SPRITES, GU_COLOR_8888|GU_TEXTURE_16BIT|GU_VERTEX_32BITF|GU_TRANSFORM_3D, 2 * g_current_quad, NULL, g_quad_vertices); // printf("GU_DRAW_ARRAY_QUADS: %d %d\n", g_current_quad, g_vertex_array_pos);
-// #define GU_ALLOC_QUAD_ARRAY()   g_current_quad = 0; g_quad_vertices = (struct Vertex*)sceGuGetMemory(MAX_QUADS * 2 * sizeof(struct Vertex)); // printf("GU_ALLOC_QUAD_ARRAY: %p %p %p %p %p %p\n", g_quad_vertices, (void *)g_draw_list, sceGeEdramGetAddr(), sceGeEdramGetAddr() + (int)g_frame_buffer_0, sceGeEdramGetAddr() + (int)g_frame_buffer_1, sceGeEdramGetAddr() + (int)g_frame_buffer_2);
-#define GU_ALLOC_QUAD_ARRAY()   g_vertex_array_pos += g_current_quad * 2; g_quad_vertices = &(g_vertex_array[g_vertex_array_pos]); g_current_quad = 0; // printf("GU_ALLOC_QUAD_ARRAY %d\n", g_vertex_array_pos);
 
 #define FONT_SMALL_WIDTH    6
 #define FONT_SMALL_HEIGHT   8
@@ -416,8 +459,107 @@ int graphics_load_font_from_1bit_buffer(const char *buffer, int width, int heigh
     g_fonts[font_slot].height = height;
     g_fonts[font_slot].length_x = length_x;
     g_fonts[font_slot].length_y = length_y;
+    g_fonts[font_slot].cap_height = height;
+    g_fonts[font_slot].glyphs = NULL;
+    g_fonts[font_slot].shadow = false;
+    g_fonts[font_slot].scale = 1;
     sceKernelDcacheWritebackInvalidateAll();
 
+    return font_slot;
+}
+
+#define TTF_CELL_W      12
+#define TTF_CELL_H      16
+#define TTF_COLS        16
+#define TTF_GLYPHS      128
+#define TTF_SLOT_E_ACUTE 127    // CP437 0x82 ("Sérgio" in the credits)
+
+// Rasterize a pixel font from the archive into a glyph atlas. pixel_height must be the
+// font's native grid size (16 for m6x11plus) so the coverage is pure 0/255: no blur.
+int graphics_load_ttf_font_from_archive(const char *filename, float pixel_height, bool shadow)
+{
+    if (g_font_count >= MAX_FONTS) return -1;
+
+    size_t file_size;
+    uint8_t *ttf = archive_load_file_entry(filename, &file_size);
+    if (ttf == NULL) return -1;
+
+    stbtt_fontinfo info;
+    struct Glyph *glyphs = calloc(TTF_GLYPHS, sizeof(struct Glyph));
+    uint32_t *atlas = calloc(TTF_CELL_W * TTF_COLS * TTF_CELL_H * (TTF_GLYPHS / TTF_COLS), 4);
+    if (!glyphs || !atlas || !stbtt_InitFont(&info, ttf, stbtt_GetFontOffsetForIndex(ttf, 0)))
+    {
+        free(ttf); free(glyphs); free(atlas);
+        return -1;
+    }
+
+    float scale = stbtt_ScaleForPixelHeight(&info, pixel_height);
+    int cap_x0, cap_y0, cap_x1, cap_y1;
+    stbtt_GetCodepointBitmapBox(&info, 'H', scale, scale, &cap_x0, &cap_y0, &cap_x1, &cap_y1);
+    int baseline = -cap_y0;
+    int cap_height = cap_y1 - cap_y0;
+    int atlas_w = TTF_CELL_W * TTF_COLS;
+
+    for (int slot = 32; slot < TTF_GLYPHS; slot++)
+    {
+        int codepoint = slot == TTF_SLOT_E_ACUTE ? 0xE9 : slot;
+        int adv, lsb, w, h, xo, yo;
+        stbtt_GetCodepointHMetrics(&info, codepoint, &adv, &lsb);
+        glyphs[slot].adv = (int8_t)(adv * scale + 0.5f);
+        unsigned char *bm = stbtt_GetCodepointBitmap(&info, scale, scale, codepoint, &w, &h, &xo, &yo);
+        if (bm == NULL) continue;
+        w = MIN(w, TTF_CELL_W);
+        h = MIN(h, TTF_CELL_H);
+        glyphs[slot].x0 = xo;
+        glyphs[slot].y0 = baseline + yo;
+        glyphs[slot].w = w;
+        glyphs[slot].h = h;
+        int cx = (slot % TTF_COLS) * TTF_CELL_W, cy = (slot / TTF_COLS) * TTF_CELL_H;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                atlas[(cy + y) * atlas_w + cx + x] = bm[y * w + x] >= 128 ? 0xFFFFFFFF : 0;
+        stbtt_FreeBitmap(bm, NULL);
+    }
+    free(ttf);
+
+    struct Image image = { (uint8_t *)atlas, atlas_w, TTF_CELL_H * (TTF_GLYPHS / TTF_COLS), 4 };
+    int texture = graphics_load_texture_from_image_16bit(&image, 0, 0);
+    free(atlas);
+    if (texture < 0)
+    {
+        free(glyphs);
+        return -1;
+    }
+
+    int font_slot = 0;
+    while (g_fonts[font_slot].in_use) font_slot++;
+
+    g_fonts[font_slot].in_use = true;
+    g_fonts[font_slot].texture = texture;
+    g_fonts[font_slot].width = TTF_CELL_W;
+    g_fonts[font_slot].height = TTF_CELL_H;
+    g_fonts[font_slot].length_x = TTF_COLS;
+    g_fonts[font_slot].length_y = TTF_GLYPHS / TTF_COLS;
+    g_fonts[font_slot].cap_height = cap_height;
+    g_fonts[font_slot].glyphs = glyphs;
+    g_fonts[font_slot].shadow = shadow;
+    g_fonts[font_slot].scale = 1;
+    g_font_count++;
+    g_banner_font = font_slot;
+
+    return font_slot;
+}
+
+// Same atlas drawn at an integer multiple: still pixel-exact with GU_NEAREST. Shares the
+// texture and glyph table with `font`, so only the base font may be destroyed.
+int graphics_load_scaled_font(int font, int scale)
+{
+    if (g_font_count >= MAX_FONTS) return -1;
+    int font_slot = 0;
+    while (g_fonts[font_slot].in_use) font_slot++;
+    g_fonts[font_slot] = g_fonts[font];
+    g_fonts[font_slot].scale = scale;
+    g_font_count++;
     return font_slot;
 }
 
@@ -445,15 +587,85 @@ int get_closest_power_of_2(int x)
     return result;
 }
 
+extern zip_t *g_archive_file;   // archive.c
+
+// shortcut: count of graphics_load_image_from_archive calls in a boot (draw.c 13 + menu logo); it only
+// sizes the progress bar, so update it when that list changes.
+#define BOOT_ARCHIVE_IMAGES 14
+static int g_boot_images_done = 0;
+
+// Bar under the boot log, drawn into both buffers like graphics_show_loading_text.
+static void graphics_draw_loading_progress()
+{
+    float frac = MIN(g_boot_images_done, BOOT_ARCHIVE_IMAGES) / (float)BOOT_ARCHIVE_IMAGES;
+    for (int i = 0; i < 2; i++)
+    {
+        graphics_begin_draw();
+        graphics_draw_solid_quad(SCREEN_WIDTH - 214.0f, SCREEN_HEIGHT - 62.0f, 204.0f, 8.0f, 0xFF404040);
+        graphics_draw_solid_quad(SCREEN_WIDTH - 212.0f, SCREEN_HEIGHT - 60.0f, 200.0f * frac, 4.0f, 0xFF3F9BFE);
+        graphics_end_draw();
+    }
+}
+
+// Cache on the stick next to the EBOOT (see core/texcache.h). Any failure falls back to the full decode.
+static uint8_t *graphics_cache_lookup(const char *filename, char *path, size_t path_size,
+                                      zip_stat_t *st, bool *keyed, int *w, int *h)
+{
+    texcache_path(path, path_size, TEXCACHE_DIR, filename);
+    *keyed = g_archive_file != NULL && zip_stat(g_archive_file, filename, 0, st) == 0 &&
+             (st->valid & (ZIP_STAT_CRC | ZIP_STAT_SIZE)) == (ZIP_STAT_CRC | ZIP_STAT_SIZE);
+    if (!*keyed) return NULL;
+    return texcache_read(path, st->crc, (uint32_t)st->size, w, h);
+}
+
+static void graphics_cache_store(const char *path, const zip_stat_t *st, const struct Image *image)
+{
+    static bool s_dir_ready = false, s_store_failed = false;
+    if (s_store_failed) return;   // one warning per boot; the stick will not get emptier mid-boot
+    if (!s_dir_ready)
+    {
+        mkdir(TEXCACHE_DIR, 0777);   // EEXIST is fine; a real failure shows up in the write below
+        s_dir_ready = true;
+    }
+    if (!texcache_write(path, st->crc, (uint32_t)st->size, image->w, image->h, image->data))
+    {
+        s_store_failed = true;
+        game_draw_loading_text("Memory Stick full or locked: texture cache off, boot stays slow", COLOR_TEXT_YELLOW, COLOR_BLACK);
+        graphics_set_status_banner("Memory Stick full or locked: saving may fail", 600);
+    }
+}
+
 struct Image graphics_load_image_from_archive(const char *filename)
 {
     struct Image image;
     image.data = NULL;
 
+    char path[192];
+    zip_stat_t st;
+    bool keyed;
+    g_boot_images_done++;
+    image.data = graphics_cache_lookup(filename, path, sizeof(path), &st, &keyed, &image.w, &image.h);
+    if (image.data != NULL)
+    {
+        image.channels = 4;
+        g_allocated_graphic_bytes += image.w * image.h * 4;
+        graphics_draw_loading_progress();
+        return image;
+    }
+
+    static bool s_first_run_shown = false;
+    if (keyed && !s_first_run_shown)
+    {
+        s_first_run_shown = true;
+        game_draw_loading_text("First run (or new Balatro.exe): building the texture cache.", COLOR_TEXT_YELLOW, COLOR_BLACK);
+        game_draw_loading_text("This takes a few minutes once; later boots are faster.", COLOR_TEXT_YELLOW, COLOR_BLACK);
+    }
+
     size_t file_size;
-    char str[64];
-    sprintf(str, "Loading \"%s\" from archive", filename);
+    char str[96];
+    sprintf(str, "[%d/%d] Decoding \"%.48s\"", MIN(g_boot_images_done, BOOT_ARCHIVE_IMAGES), BOOT_ARCHIVE_IMAGES, filename);
     game_draw_loading_text(str, COLOR_WHITE, COLOR_BLACK);
+    graphics_draw_loading_progress();
     uint8_t *buffer = archive_load_file_entry(filename, &file_size);
     if (buffer == NULL)
     {
@@ -463,6 +675,7 @@ struct Image graphics_load_image_from_archive(const char *filename)
         return image;
     }
     image.data = stbi_load_from_memory(buffer, file_size, &image.w, &image.h, &image.channels, 4);
+    if (image.data != NULL && keyed) graphics_cache_store(path, &st, &image);
     g_allocated_graphic_bytes += image.w * image.h * image.channels + file_size;
     DEBUG_PRINTF("Loaded image %s with size %dx%d\n", filename, image.w, image.h);
     DEBUG_PRINTF("Allocated graphics: %d\n", g_allocated_graphic_bytes);
@@ -762,6 +975,10 @@ int graphics_load_font(const char *filename, int width, int height, int length_x
     g_fonts[font_slot].height = height;
     g_fonts[font_slot].length_x = length_x;
     g_fonts[font_slot].length_y = length_y;
+    g_fonts[font_slot].cap_height = height;
+    g_fonts[font_slot].glyphs = NULL;
+    g_fonts[font_slot].shadow = false;
+    g_fonts[font_slot].scale = 1;
     sceKernelDcacheWritebackInvalidateAll();
 
     return font_slot;
@@ -780,6 +997,8 @@ void graphics_destroy_texture(int texture)
 void graphics_destroy_font(int font)
 {
     graphics_destroy_texture(g_fonts[font].texture);
+    free(g_fonts[font].glyphs);
+    g_fonts[font].glyphs = NULL;
     g_fonts[font].in_use = false;
     g_font_count--;
 }
@@ -792,64 +1011,96 @@ void graphics_set_no_texture()
     graphics_set_texture(-1, 0);
 }
 
+// UVs are passed in texels: the texture scale maps the 16-bit coordinates (read as n / 32768)
+// onto the texture size, so no per-vertex division and no rounding drift on nearest-filtered atlases.
 void graphics_set_texture(int texture, int filter)
 {
     if (g_current_set_texture == texture && g_current_filter == filter) return;
 
     graphics_flush_quads();
+    STAT(binds, 1);
 
+    bool was_textured = g_current_set_texture != -1;
     g_current_set_texture = texture;
     g_current_filter = filter;
 
     if (texture == -1)
     {
         sceGuDisable(GU_TEXTURE_2D);
+        return;
     }
-    else if (texture == -2)
+
+    if (!was_textured) sceGuEnable(GU_TEXTURE_2D);
+    int width = BUFFER_WIDTH, height = BUFFER_HEIGHT;
+    if (texture == -2)
     {
-        sceGuEnable(GU_TEXTURE_2D);
-        sceGuTexMode(GU_PSM_4444,0,0,GU_FALSE);
+        sceGuTexMode(GU_PSM_5650, 0, 0, GU_FALSE);
         sceGuTexImage(0, BUFFER_WIDTH, BUFFER_HEIGHT, BUFFER_WIDTH, sceGeEdramGetAddr() + (int)g_frame_buffer_2);
-        sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGB);
-        sceGuTexFilter(filter,filter);
-        sceGuTexScale(1.0f,1.0f);
-        sceGuTexOffset(0.0f,0.0f);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB);
     }
     else
     {
-        sceGuEnable(GU_TEXTURE_2D);
-        sceGuTexMode(g_textures[texture].format,0,0,GU_TRUE);
-        sceGuTexImage(0, g_textures[texture].width, g_textures[texture].height, g_textures[texture].width, g_textures[texture].data);
-        sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGBA);
-        sceGuTexFilter(filter,filter);
-        sceGuTexScale(1.0f,1.0f);
-        sceGuTexOffset(0.0f,0.0f);
+        width = g_textures[texture].width;
+        height = g_textures[texture].height;
+        sceGuTexMode(g_textures[texture].format, 0, 0, GU_TRUE);
+        sceGuTexImage(0, width, height, width, g_textures[texture].data);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     }
-}
-
-void graphics_flush_quads_end()
-{
-    if (g_current_quad > 0)
-    {
-        GU_DRAW_ARRAY_QUADS();
-    }
-
-    GU_FINISH();
+    sceGuTexFilter(filter, filter);
+    sceGuTexScale(32768.0f / width, 32768.0f / height);
 }
 
 void graphics_flush_quads()
 {
-    if (g_current_quad == 0) return;
+    if (g_batch_count == 0) return;
 
-    GU_DRAW_ARRAY_QUADS();
-
-    // GU_FINISH();
-
-    // GU_START();
-
-    GU_ALLOC_QUAD_ARRAY();
+    struct Vertex *batch = &g_vertex_array[g_batch_start];
+    sceKernelDcacheWritebackRange(batch, g_batch_count * sizeof(struct Vertex));
+    sceGumDrawArray(g_batch_prim, VERTEX_FORMAT, g_batch_count, NULL, batch);
+    STAT(draw_calls, 1);
+    STAT(vertices, g_batch_count);
+    g_batch_start += g_batch_count;
+    g_batch_count = 0;
 }
 
+static void graphics_flush_quads_end()
+{
+    graphics_flush_quads();
+    gu_finish();
+}
+
+// Room for `count` more vertices of primitive `prim` in the open batch.
+static struct Vertex *batch_reserve(int prim, int count)
+{
+    if (prim != g_batch_prim)
+    {
+        graphics_flush_quads();
+        g_batch_prim = prim;
+    }
+    if (g_batch_start + g_batch_count + count > VERTEX_CAPACITY)
+    {
+        // The GE may still read every vertex so far: run the list to the end and start over.
+        graphics_flush_quads_end();
+        gu_start();
+        STAT(restarts, 1);
+    }
+    struct Vertex *v = &g_vertex_array[g_batch_start + g_batch_count];
+    g_batch_count += count;
+    return v;
+}
+
+static void set_vertex(struct Vertex *v, float x, float y, int u, int tv, uint32_t color)
+{
+    v->u = u;
+    v->v = tv;
+    v->color = color;
+    v->x = x;
+    v->y = y;
+    v->z = 0.0f;
+}
+
+// Rotated about its centre, on the CPU, as two triangles: consecutive rotated quads on one
+// texture (a card's shadow and body) share one draw call and no matrix upload.
 void graphics_draw_rotated_quad(float x, float y, float w, float h, int16_t u, int16_t v, int16_t uw, int16_t vh, uint32_t color, float angle)
 {
     if (angle == 0.0f)
@@ -858,90 +1109,33 @@ void graphics_draw_rotated_quad(float x, float y, float w, float h, int16_t u, i
         return;
     }
 
-    int index = 0;
-
-    graphics_flush_quads();
-
-    if (g_current_set_texture != -1)
+    static float last_angle = 0.0f, c = 1.0f, s = 0.0f;
+    if (angle != last_angle)
     {
-        int tex_width = g_textures[g_current_set_texture].width;
-        int tex_height = g_textures[g_current_set_texture].height;
-
-        u = u * INT16_MAX / tex_width;
-        v = v * INT16_MAX / tex_height;
-        uw = uw * INT16_MAX / tex_width;
-        vh = vh * INT16_MAX / tex_height;
+        last_angle = angle;
+        c = cosf(angle);
+        s = sinf(angle);
     }
 
-    float w2 = w / 2.0f;
-    float h2 = h / 2.0f;
+    float w2 = w / 2.0f, h2 = h / 2.0f;
+    float cx = x + w2, cy = y + h2;
+    float ax = w2 * c, ay = w2 * s;     // rotated half-width axis
+    float bx = -h2 * s, by = h2 * c;    // rotated half-height axis
 
-    sceGumMatrixMode(GU_MODEL);
-    sceGumLoadIdentity();
-    ScePspFVector3 pos = { x + w2, y + h2, 0.0f };
-    sceGumTranslate(&pos);
-    sceGumRotateZ(angle);
-
-    g_quad_vertices[index+0].x = -w2;       g_quad_vertices[index+0].y = -h2;   g_quad_vertices[index+0].z = 0;
-    g_quad_vertices[index+0].u = u;         g_quad_vertices[index+0].v = v;
-    g_quad_vertices[index+0].color = color;
-    g_quad_vertices[index+1].x = w2;        g_quad_vertices[index+1].y = -h2;   g_quad_vertices[index+1].z = 0;
-    g_quad_vertices[index+1].u = u + uw;    g_quad_vertices[index+1].v = v;
-    g_quad_vertices[index+1].color = color;
-    g_quad_vertices[index+2].x = w2;        g_quad_vertices[index+2].y = h2;    g_quad_vertices[index+2].z = 0;
-    g_quad_vertices[index+2].u = u + uw;    g_quad_vertices[index+2].v = v + vh;
-    g_quad_vertices[index+2].color = color;
-    g_quad_vertices[index+3].x = -w2;       g_quad_vertices[index+3].y = h2;    g_quad_vertices[index+3].z = 0;
-    g_quad_vertices[index+3].u = u;         g_quad_vertices[index+3].v = v + vh;
-    g_quad_vertices[index+3].color = color;
-
-    sceKernelDcacheWritebackInvalidateAll();
-    sceGumDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888|GU_TEXTURE_16BIT|GU_VERTEX_32BITF|GU_TRANSFORM_3D, 4, NULL, g_quad_vertices);
-    g_current_quad += 2;
-    DEBUG_PRINTF("Draw Fan Triangle\n");
-
-    sceGumMatrixMode(GU_MODEL);
-    sceGumLoadIdentity();
-
-    // GU_FINISH();
-
-    // GU_START();
-
-    GU_ALLOC_QUAD_ARRAY();
+    struct Vertex *q = batch_reserve(GU_TRIANGLES, 6);
+    set_vertex(&q[0], cx - ax - bx, cy - ay - by, u, v, color);
+    set_vertex(&q[1], cx + ax - bx, cy + ay - by, u + uw, v, color);
+    set_vertex(&q[2], cx + ax + bx, cy + ay + by, u + uw, v + vh, color);
+    q[3] = q[0];
+    q[4] = q[2];
+    set_vertex(&q[5], cx - ax + bx, cy - ay + by, u, v + vh, color);
 }
 
 void graphics_draw_quad(float x, float y, float w, float h, int16_t u, int16_t v, int16_t uw, int16_t vh, uint32_t color)
 {
-    int index = g_current_quad * 2;
-
-    if (g_current_set_texture != -1)
-    {
-        int tex_width = BUFFER_WIDTH;
-        int tex_height = BUFFER_HEIGHT;
-        if (g_current_set_texture != -2)
-        {
-            tex_width = g_textures[g_current_set_texture].width;
-            tex_height = g_textures[g_current_set_texture].height;
-        }
-
-        u = u * INT16_MAX / tex_width;
-        v = v * INT16_MAX / tex_height;
-        uw = uw * INT16_MAX / tex_width;
-        vh = vh * INT16_MAX / tex_height;
-    }
-
-    g_quad_vertices[index+0].x = x;     g_quad_vertices[index+0].y = y;      g_quad_vertices[index+0].z = 0;
-    g_quad_vertices[index+0].u = u;     g_quad_vertices[index+0].v = v;
-    g_quad_vertices[index+0].color = color;
-    g_quad_vertices[index+1].x = x + w;  g_quad_vertices[index+1].y = y + h; g_quad_vertices[index+1].z = 0;
-    g_quad_vertices[index+1].u = u + uw; g_quad_vertices[index+1].v = v + vh;
-    g_quad_vertices[index+1].color = color;
-
-    g_current_quad++;
-    if (g_current_quad >= MAX_QUADS)
-    {
-        graphics_flush_quads();
-    }
+    struct Vertex *q = batch_reserve(GU_SPRITES, 2);
+    set_vertex(&q[0], x, y, u, v, color);
+    set_vertex(&q[1], x + w, y + h, u + uw, v + vh, color);
 }
 
 void graphics_draw_solid_quad(float x, float y, float w, float h, uint32_t color)
@@ -950,32 +1144,71 @@ void graphics_draw_solid_quad(float x, float y, float w, float h, uint32_t color
     graphics_draw_quad(x, y, w, h, 0, 0, 0, 0, color);
 }
 
-void graphics_draw_text_center(int font, const char *text, float x, float y, float size, uint32_t color)
+static int font_glyph_slot(const struct Font *f, unsigned char c)
 {
-    int length = strlen(text);
-    graphics_draw_text(font, text, x - ((float)length / 2.0f * g_fonts[font].width * size), y - (g_fonts[font].height * size / 2.0f), size, color);
+    if (f->glyphs == NULL) return c;
+    if (c == 0x82) return TTF_SLOT_E_ACUTE;
+    return (c >= 32 && c < 127) ? c : '?';
 }
 
-void graphics_draw_text(int font, const char *text, float x, float y, float size, uint32_t color)
+static float font_glyph_advance(int font, unsigned char c)
 {
-    graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
+    const struct Font *f = &g_fonts[font];
+    return f->glyphs ? f->glyphs[font_glyph_slot(f, c)].adv : f->width;
+}
 
-    int count = 0;
-    unsigned char c = text[0];
-    while (c != 0)
+// Light text gets Balatro's dark drop shadow; dark text (hint bodies) does not.
+static bool font_wants_shadow(const struct Font *f, uint32_t color)
+{
+    return f->shadow && ((color & 0xFF) + ((color >> 8) & 0xFF) + ((color >> 16) & 0xFF)) > 3 * 110;
+}
+
+// Caller has bound the font texture. Returns the pen advance.
+static float font_draw_glyph(int font, unsigned char c, float x, float y, float size, uint32_t color)
+{
+    const struct Font *f = &g_fonts[font];
+    int slot = font_glyph_slot(f, c);
+    int u = (slot % f->length_x) * f->width, v = (slot / f->length_x) * f->height;
+    if (f->glyphs == NULL)
     {
-        graphics_draw_quad(floorf(x) + (size * g_fonts[font].width) * count, floorf(y),
-            (size * g_fonts[font].width), (size * g_fonts[font].height),
-            ((int)c % g_fonts[font].length_x) * g_fonts[font].width, ((int)c / g_fonts[font].length_x) * g_fonts[font].height,
-            g_fonts[font].width, g_fonts[font].height, color);
-        c = text[++count];
+        graphics_draw_quad(x, y, size * f->width, size * f->height, u, v, f->width, f->height, color);
+        return size * f->width;
     }
+    const struct Glyph *g = &f->glyphs[slot];
+    if (g->w > 0)
+    {
+        STAT(glyphs, 1);
+        float gx = x + g->x0 * size, gy = y + g->y0 * size;
+        if (font_wants_shadow(f, color))
+        {
+            float o = size < 1.0f ? 1.0f : floorf(size);
+            graphics_draw_quad(gx + o, gy + o, g->w * size, g->h * size, u, v, g->w, g->h, ((color >> 24) / 2) << 24);
+        }
+        graphics_draw_quad(gx, gy, g->w * size, g->h * size, u, v, g->w, g->h, color);
+    }
+    return g->adv * size;
 }
 
-int graphics_get_formatted_text_length(const char *text, void *item)
+// Width in the font's own texels (before its integer scale).
+static float font_raw_text_width(int font, const char *text)
 {
+    float width = 0.0f;
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
+    {
+        width += font_glyph_advance(font, *c);
+    }
+    return width;
+}
+
+float graphics_get_text_width(int font, const char *text)
+{
+    return font_raw_text_width(font, text) * g_fonts[font].scale;
+}
+
+float graphics_get_formatted_text_width(int font, const char *text, void *item)
+{
+    float width = 0.0f;
     int count = 0;
-    int length = 0;
     unsigned char c = text[0];
     while (c != 0)
     {
@@ -983,39 +1216,52 @@ int graphics_get_formatted_text_length(const char *text, void *item)
         {
             c = text[++count];
             if (c == 0) break;
-            switch(c)
+            if (c == 'j' || c == 't')
             {
-                case 'j':
-                case 't':
-                {
-                    char str[32];
-                    if (c == 'j') game_util_get_joker_hint_value((struct Joker*)item, str);
-                    if (c == 't') game_util_get_tarot_hint_value((struct Tarot*)item, str);
-                    char c2 = str[0];
-                    int count2 = 0;
-                    while (c2 != 0)
-                    {
-                        c2 = str[++count2];
-                        length++;
-                    }
-                    break;
-                }
+                char str[32];
+                if (c == 'j') game_util_get_joker_hint_value((struct Joker*)item, str);
+                if (c == 't') game_util_get_tarot_hint_value((struct Tarot*)item, str);
+                width += font_raw_text_width(font, str);
             }
         }
         else
         {
-            length++;
+            width += font_glyph_advance(font, c);
         }
         c = text[++count];
     }
+    return width * g_fonts[font].scale;
+}
 
-    return length;
+void graphics_draw_text_center(int font, const char *text, float x, float y, float size, uint32_t color)
+{
+    graphics_draw_text(font, text, x - graphics_get_text_width(font, text) * size / 2.0f, y - (g_fonts[font].cap_height * g_fonts[font].scale * size / 2.0f), size, color);
+}
+
+void graphics_draw_text(int font, const char *text, float x, float y, float size, uint32_t color)
+{
+    graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
+    size *= g_fonts[font].scale;
+
+    float pen = floorf(x);
+    y = floorf(y);
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
+    {
+        pen += font_draw_glyph(font, *c, pen, y, size, color);
+    }
 }
 
 void graphics_draw_text_formatted_center(int font, const char *text, void *item, float x, float y, float size, uint32_t color)
 {
-    int length = graphics_get_formatted_text_length(text, item);
-    graphics_draw_text_formatted(font, text, item, x - ((float)length / 2.0f * g_fonts[font].width * size), y - (g_fonts[font].height * size / 2.0f), size, color);
+    float width = graphics_get_formatted_text_width(font, text, item);
+    graphics_draw_text_formatted(font, text, item, x - width * size / 2.0f, y - (g_fonts[font].cap_height * g_fonts[font].scale * size / 2.0f), size, color);
+}
+
+// Highlight behind one glyph for the #c..#g background codes.
+static void font_draw_glyph_background(int font, float x, float y, float w, float size, uint32_t color)
+{
+    graphics_draw_solid_quad(x, y - size, w, (g_fonts[font].cap_height + 2) * size, color);
+    graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
 }
 
 void graphics_draw_text_formatted(int font, const char *text, void *item, float x, float y, float size, uint32_t color)
@@ -1024,12 +1270,14 @@ void graphics_draw_text_formatted(int font, const char *text, void *item, float 
     uint32_t current_background_color = 0;
 
     graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
+    size *= g_fonts[font].scale;
 
     char str[32];
     bool background_start = false;
 
+    float pen = floorf(x);
+    y = floorf(y);
     int count = 0;
-    int length = 0;
     unsigned char c = text[0];
     while (c != 0)
     {
@@ -1058,23 +1306,13 @@ void graphics_draw_text_formatted(int font, const char *text, void *item, float 
                 {
                     if (c == 'j') game_util_get_joker_hint_value((struct Joker*)item, str);
                     if (c == 't') game_util_get_tarot_hint_value((struct Tarot*)item, str);
-                    char c2 = str[0];
-                    int count2 = 0;
-                    while (c2 != 0)
+                    for (const unsigned char *c2 = (const unsigned char *)str; *c2; c2++)
                     {
                         if (current_background_color != 0)
                         {
-                            graphics_draw_solid_quad(floorf(x) + (size * g_fonts[font].width) * length, floorf(y),
-                                (size * g_fonts[font].width), (size * g_fonts[font].height),
-                                current_background_color);
-                            graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
+                            font_draw_glyph_background(font, pen, y, font_glyph_advance(font, *c2) * size, size, current_background_color);
                         }
-                        graphics_draw_quad(floorf(x) + (size * g_fonts[font].width) * length, floorf(y),
-                            (size * g_fonts[font].width), (size * g_fonts[font].height),
-                            ((int)c2 % g_fonts[font].length_x) * g_fonts[font].width, ((int)c2 / g_fonts[font].length_x) * g_fonts[font].height,
-                            g_fonts[font].width, g_fonts[font].height, current_color);
-                        c2 = str[++count2];
-                        length++;
+                        pen += font_draw_glyph(font, *c2, pen, y, size, current_color);
                     }
                     break;
                 }
@@ -1084,23 +1322,15 @@ void graphics_draw_text_formatted(int font, const char *text, void *item, float 
         {
             if (current_background_color != 0)
             {
-                graphics_draw_solid_quad(floorf(x) + (size * g_fonts[font].width) * length - (background_start ? 1.0f : 0.0f), floorf(y),
-                    (size * g_fonts[font].width) + (background_start ? 1.0f : 0.0f), (size * g_fonts[font].height),
-                    current_background_color);
-                graphics_set_texture(g_fonts[font].texture, GRAPHICS_TEXTURE_FILTER_NEAREST);
-
+                float pad = background_start ? 1.0f : 0.0f;
+                font_draw_glyph_background(font, pen - pad, y, font_glyph_advance(font, c) * size + pad, size, current_background_color);
                 background_start = false;
             }
-            graphics_draw_quad(floorf(x) + (size * g_fonts[font].width) * length, floorf(y),
-                (size * g_fonts[font].width), (size * g_fonts[font].height),
-                ((int)c % g_fonts[font].length_x) * g_fonts[font].width, ((int)c / g_fonts[font].length_x) * g_fonts[font].height,
-                g_fonts[font].width, g_fonts[font].height, current_color);
-            length++;
+            pen += font_draw_glyph(font, c, pen, y, size, current_color);
         }
         c = text[++count];
     }
 }
-
 void graphics_init()
 {
     uint32_t vram_buffer_pos = 0;
@@ -1124,9 +1354,9 @@ void graphics_init()
 
     sceGuInit();
 
-    GU_START();
+    gu_start();
 
-	sceGuDrawBuffer(GU_PSM_4444, g_frame_buffer_0, BUFFER_WIDTH);
+	sceGuDrawBuffer(GU_PSM_5650, g_frame_buffer_0, BUFFER_WIDTH);
 	sceGuDispBuffer(SCREEN_WIDTH, SCREEN_HEIGHT, g_frame_buffer_1, BUFFER_WIDTH);
 
     sceGuOffset(2048 - (SCREEN_WIDTH/2),2048 - (SCREEN_HEIGHT/2));
@@ -1150,7 +1380,7 @@ void graphics_init()
     sceGumMatrixMode(GU_MODEL);
     sceGumLoadIdentity();
 
-    GU_FINISH();
+    gu_finish();
 
 	sceDisplayWaitVblankStart();
 	sceGuDisplay(GU_TRUE);
@@ -1158,9 +1388,11 @@ void graphics_init()
 
 void graphics_begin_draw()
 {
-    GU_START();
-
-    GU_ALLOC_QUAD_ARRAY();
+#ifdef DEBUG
+    g_time_begin = sceKernelGetSystemTimeWide();
+    g_stats.update_us = (uint32_t)(g_time_begin - g_time_frame_end);
+#endif
+    gu_start();
 }
 
 void graphics_clear(uint32_t color)
@@ -1169,13 +1401,46 @@ void graphics_clear(uint32_t color)
     sceGuClear(GU_COLOR_BUFFER_BIT);
 }
 
+void graphics_set_status_banner(const char *text, int frames)
+{
+    snprintf(g_banner_text, sizeof(g_banner_text), "%s", text ? text : "");
+    g_banner_frames = text ? frames : 0;
+}
+
 void graphics_end_draw()
 {
+    if (g_banner_frames > 0)
+    {
+        g_banner_frames--;
+        graphics_draw_solid_quad(0.0f, 0.0f, SCREEN_WIDTH, 18.0f, 0xE0202080);
+        graphics_draw_text(g_banner_font, g_banner_text, 4.0f, 1.0f, 1.0f, COLOR_WHITE);
+    }
     graphics_flush_quads_end();
 
+#ifdef DEBUG
+    // draw_us includes waiting for the GE to finish the list (sceGuSync), not the vblank wait.
+    g_stats.draw_us = (uint32_t)(sceKernelGetSystemTimeWide() - g_time_begin);
+    g_frame_us_history[g_frame_us_pos] = g_stats.update_us + g_stats.draw_us;
+    g_frame_us_pos = (g_frame_us_pos + 1) % 120;
+    g_stats.worst_us = 0;
+    for (int i = 0; i < 120; i++) g_stats.worst_us = MAX(g_stats.worst_us, g_frame_us_history[i]);
+    g_stats_last = g_stats;
+    memset(&g_stats, 0, sizeof(g_stats));
+#endif
+
     sceDisplayWaitVblankStart();
-	g_last_frame_buffer = sceGuSwapBuffers();
+    g_last_frame_buffer = sceGuSwapBuffers();
+#ifdef DEBUG
+    g_time_frame_end = sceKernelGetSystemTimeWide();
+#endif
 }
+
+#ifdef DEBUG
+const struct GraphicsFrameStats *graphics_get_frame_stats()
+{
+    return &g_stats_last;
+}
+#endif
 
 void graphics_clear_loading_text(uint32_t clear_color)
 {
@@ -1203,9 +1468,9 @@ void graphics_show_loading_text(int font_tex, const char *text, float x, float y
 
 void graphics_set_offscreen_render_target()
 {
-    graphics_begin_draw();
+    gu_start();
 
-    sceGuDrawBuffer(GU_PSM_4444, (void*)g_frame_buffer_2, BUFFER_WIDTH);
+    sceGuDrawBuffer(GU_PSM_5650, (void*)g_frame_buffer_2, BUFFER_WIDTH);
     sceGuOffset(2048 - (SCREEN_WIDTH/2),2048 - (256/2));
     sceGuViewport(2048,2048,SCREEN_WIDTH,256);
 	sceGuScissor(0,0,SCREEN_WIDTH,SCREEN_HEIGHT);
@@ -1216,13 +1481,13 @@ void graphics_unset_offscreen_render_target()
 {
     graphics_flush_quads_end();
 
-    graphics_begin_draw();
+    gu_start();
 
-    sceGuDrawBuffer(GU_PSM_4444, (void*)g_last_frame_buffer, BUFFER_WIDTH);
+    sceGuDrawBuffer(GU_PSM_5650, (void*)g_last_frame_buffer, BUFFER_WIDTH);
     sceGuOffset(2048 - (SCREEN_WIDTH/2),2048 - (SCREEN_HEIGHT/2));
     sceGuViewport(2048,2048,SCREEN_WIDTH,SCREEN_HEIGHT);
 	sceGuScissor(0,0,SCREEN_WIDTH,SCREEN_HEIGHT);
 	sceGuEnable(GU_SCISSOR_TEST);
 
-    GU_FINISH();
+    gu_finish();
 }

@@ -1,0 +1,96 @@
+# PSPalatro data, localization, and numeric audit whitelist.
+# Format: kind | item (or |-separated list) | field | category | reason
+# Categories:
+#   version-drift     - port targets Balatro v1.0.1o; extracted Lua reference is v1.0.0n
+#   deliberate        - intentional PSP port UI / architecture / ASCII font choice
+#   port-bug-known  - known discrepancy
+
+# ---- Joker costs & rarities (v1.0.1o balance changes vs v1.0.0n Lua) ----
+joker | Fibonacci|Square Joker|Seance|Riff-Raff|Invisible Joker|Vagabond|Cloud 9|Midas Mask|Mail-In Rebate|Trading Card | cost | version-drift | v1.0.1o joker cost change (extracted Lua is v1.0.0n; KNOWN_ISSUES)
+joker | Sixth Sense|Vagabond|Burnt Joker|Reserved Parking | rarity | version-drift | v1.0.1o joker rarity change (extracted Lua is v1.0.0n; KNOWN_ISSUES)
+joker | Seance | rarity | port-bug-known | v1.0.0n=Rare(3), v1.0.1o=Uncommon(2); port game.c has Common(1) (gameplay value not changed in )
+joker | Cavendish | enabled | deliberate | enabled=false is the gros_michel_extinct shop pool latch (joker_in_shop_pool)
+joker | Seance | name | deliberate | PSP m6x11plus bitmap renderer is single-byte ASCII only; drops accent from 'Séance'
+
+# ---- Scoring constants in automated_events.c (v1.0.1o vs v1.0.0n Lua) ----
+score_const | Greedy Joker|Lusty Joker|Wrathful Joker|Gluttonous Joker | mult | version-drift | v1.0.1o suit jokers give +3 Mult (v1.0.0n was +4)
+score_const | Mad Joker | mult | version-drift | v1.0.1o Mad Joker gives +10 Mult on Two Pair (v1.0.0n was +20 on 4oaK)
+score_const | Clever Joker | chips | version-drift | v1.0.1o Clever Joker gives +80 Chips on Two Pair (v1.0.0n was +150 on 4oaK)
+score_const | Bloodstone | xmult*100 | version-drift | v1.0.1o Bloodstone is 1 in 2 for X1.5 (v1.0.0n was 1 in 3 for X2)
+score_const | Stuntman | chips | version-drift | v1.0.1o Stuntman gives +250 Chips (v1.0.0n was +300)
+
+# ---- Joker descriptions (placeholder-substituted against en-us.lua v1.0.0n) ----
+joker | Greedy Joker|Lusty Joker|Wrathful Joker|Gluttonous Joker | hint | version-drift | v1.0.1o +3 Mult (v1.0.0n +4 Mult)
+joker | Mad Joker|Clever Joker | hint | version-drift | v1.0.1o Two Pair +10 Mult / +80 Chips (v1.0.0n Four of a Kind +20 / +150)
+joker | Banner | hint | version-drift | v1.0.1o +30 Chips per discard (v1.0.0n +40)
+joker | 8 Ball | hint | version-drift | v1.0.1o 1 in 4 per scored 8 creates Tarot (v1.0.0n 2+ eights created Planet)
+joker | Steel Joker | hint | version-drift | v1.0.1o X0.2 per Steel Card (v1.0.0n X0.25)
+joker | Gros Michel | hint | version-drift | v1.0.1o 1 in 6 extinct chance (v1.0.0n 1 in 4)
+joker | Odd Todd | hint | version-drift | v1.0.1o +31 Chips (v1.0.0n +30)
+joker | Hiker | hint | version-drift | v1.0.1o +5 Chips permanently (v1.0.0n +4)
+joker | To Do List | hint | version-drift | v1.0.1o $4, changes at end of round (v1.0.0n $5, changes on payout)
+joker | Vampire | hint | version-drift | v1.0.1o +X0.1 per Enhanced card (v1.0.0n +X0.2)
+joker | Vagabond | hint | version-drift | v1.0.1o $4 or less (v1.0.0n $3 or less)
+joker | Midas Mask | hint | version-drift | v1.0.1o 'when scored' (v1.0.0n 'when played')
+joker | Mail-In Rebate | hint | version-drift | v1.0.1o $5 per discarded card (v1.0.0n $3)
+joker | Lucky Cat | hint | version-drift | v1.0.1o +X0.25 per Lucky trigger (v1.0.0n +X0.2)
+joker | Smiley Face | hint | version-drift | v1.0.1o +5 Mult (v1.0.0n +4)
+joker | Campfire | hint | version-drift | v1.0.1o +X0.25 per card sold (v1.0.0n +X0.5)
+joker | Golden Ticket | hint | version-drift | v1.0.1o $4 per Gold card (v1.0.0n $3)
+joker | Swashbuckler | hint | version-drift | v1.0.1o sums all other owned Jokers (v1.0.0n only Jokers to the left)
+joker | Hanging Chad | hint | version-drift | v1.0.1o retriggers 2 additional times (v1.0.0n 1 time)
+joker | Bloodstone | hint | version-drift | v1.0.1o 1 in 2 chance for X1.5 Mult (v1.0.0n 1 in 3 for X2)
+joker | Onyx Agate | hint | version-drift | v1.0.1o +7 Mult (v1.0.0n +8)
+joker | Glass Joker | hint | version-drift | v1.0.1o +X0.75 per destroyed Glass Card (v1.0.0n +X0.5)
+joker | Stuntman | hint | version-drift | v1.0.1o +250 Chips (v1.0.0n +300)
+joker | Invisible Joker | hint | version-drift | v1.0.1o after 2 rounds (v1.0.0n 3 rounds)
+joker | Yorick | hint | version-drift | v1.0.1o gains X1 Mult every 23 cards discarded (v1.0.0n X5 after 23 discards)
+joker | Misprint | hint | deliberate | v1.0.0n en-us.lua text is empty (animated DynaText); port shows static '+0-23 Mult'
+joker | Joker Stencil|Loyalty Card|Raised Fist|Supernova|Ride the Bus|Rocket|Drunkard|Bull|Spare Trousers|Ancient Joker|Castle|Troubadour|Merry Andy|The Idol | hint | deliberate | minor v1.0.1o / PSP tooltip wording only; identical numbers and effect
+
+# ---- Tarots ----
+tarot | The Magician | max_targets | version-drift | v1.0.1o Magician enhances up to 2 cards (v1.0.0n was 1)
+tarot | The Magician | hint | version-drift | v1.0.1o enhances 2 selected cards to Lucky Cards (v1.0.0n was 1)
+tarot | The Empress|The Hierophant|Strength|The Hanged Man|The Star|The Moon|The Sun|The World | min_targets | deliberate | port lets 'up to N' tarots work on 1..N selected cards; v1.0.0n config omitted min_highlighted (1..N in card.lua:1514)
+tarot | The Fool | hint | deliberate | wording only ('Creates a copy of...' vs 'Creates... during this run')
+
+# ---- Planets (g_planet_types in game.c AND tag_level_up_poker_hand in core/tags.c) ----
+planet | Saturn | mult/level | version-drift | v1.0.1o Straight scales +3 Mult/level (v1.0.0n was +2)
+planet | Neptune | mult/level | version-drift | v1.0.1o Straight Flush scales +4 Mult/level (v1.0.0n was +3)
+planet | Ceres | mult/level | version-drift | v1.0.1o Flush House scales +4 Mult/level (v1.0.0n was +3)
+planet | Eris | chips/level | version-drift | v1.0.1o Flush Five scales +50 Chips/level (v1.0.0n was +40)
+planet_tags | Saturn | mult/level | version-drift | v1.0.1o core/tags.c tag_level_up_poker_hand matches game.c (+3 Mult vs v1.0.0n +2)
+planet_tags | Neptune | mult/level | version-drift | v1.0.1o core/tags.c tag_level_up_poker_hand matches game.c (+4 Mult vs v1.0.0n +3)
+planet_tags | Ceres | mult/level | version-drift | v1.0.1o core/tags.c tag_level_up_poker_hand matches game.c (+4 Mult vs v1.0.0n +3)
+planet_tags | Eris | chips/level | version-drift | v1.0.1o core/tags.c tag_level_up_poker_hand matches game.c (+50 Chips vs v1.0.0n +40)
+
+# ---- Vouchers ----
+voucher | Wasteful|Recyclomancy|Seed Money|Money Tree|Blank|Hieroglyph|Petroglyph | hint | deliberate | wording only ('each round' vs 'per round'; Blank shows 'Does nothing?' vs empty 1.0.0n text)
+
+# ---- Tags ----
+tag | Holographic Tag|Polychrome Tag|Boss Tag|Standard Tag|Charm Tag|Meteor Tag|Economy Tag | sprite | deliberate | shipped v1.0.1o Tags.png atlas coordinates differ from v1.0.0n Lua
+tag | Uncommon Tag|Rare Tag|Negative Tag|Foil Tag|Holographic Tag|Polychrome Tag | hint | version-drift | v1.0.1o edition/Uncommon/Rare tags make the shop joker free
+tag | Investment Tag | hint | version-drift | v1.0.1o Investment Tag gives $25 (v1.0.0n was $15)
+tag_num | Investment Tag | dollars | version-drift | v1.0.1o TAG_INVESTMENT_REWARD=25 (v1.0.0n was 15)
+
+# ---- Blinds & Ante Base Chip Amounts ----
+blind | The Wheel | hint | deliberate | v1.0.0n en-us.lua omits leading probability '1' (prepended dynamically in blind.lua:271)
+ante_amount | scaling=1 ante 3|scaling=1 ante 4 | chips | version-drift | v1.0.1o White/Red stake ante 3-4 rebalance (2000/5000 vs v1.0.0n 2800/6000)
+ante_amount | scaling=2 ante 2|scaling=2 ante 3|scaling=2 ante 4|scaling=2 ante 5|scaling=2 ante 6|scaling=2 ante 7|scaling=2 ante 8 | chips | version-drift | v1.0.1o Green/Black/Blue stake ante scaling rebalance vs v1.0.0n misc_functions.lua
+ante_amount | scaling=3 ante 2|scaling=3 ante 3|scaling=3 ante 4|scaling=3 ante 6|scaling=3 ante 7|scaling=3 ante 8 | chips | version-drift | v1.0.1o Purple/Orange/Gold stake ante scaling rebalance vs v1.0.0n misc_functions.lua
+
+# ---- Stakes ----
+stake | Orange Stake|Gold Stake | hint | version-drift | v1.0.1o Orange=Perishable, Gold=Rental (v1.0.0n had pack price scaling / -1 hand size)
+
+# ---- Enhancements, Editions, Seals ----
+enhancement | Bonus Card|Mult Card|Wild Card|Glass Card|Steel Card|Stone Card|Gold Card|Lucky Card | hint | deliberate | g_enhancement_hint renders compact badge name only (draw.c:369); full effect tooltips not yet expanded
+edition | Base|Foil|Holographic|Polychrome|Negative | hint | deliberate | g_edition_hint renders compact 'Name (effect)' badge line (Base empty, Negative badge-only for Joker+Consumable)
+seal | Gold Seal|Red Seal|Blue Seal|Purple Seal | exists in C | deliberate | seals have gameplay logic in core/scoring.c & automated_events.c, no C name/hint table yet (draw.c:369)
+
+# ---- Update 1.0.1f values vs extracted v1.0.0n Lua (balatrowiki.org/w/Update_1.0.1f) ----
+joker | Runner | hint | version-drift | 1.0.1f Runner gives +15 Chips per Straight (v1.0.0n was +10)
+joker | Stuntman | cost | version-drift | 1.0.1f Stuntman costs $7 (v1.0.0n $6)
+joker | Stuntman | rarity | version-drift | 1.0.1f Stuntman is Rare (v1.0.0n Uncommon)
+joker | Burnt Joker | cost | version-drift | 1.0.1f Burnt Joker costs $8 (v1.0.0n $6)
+planet_tags | Saturn|Neptune|Ceres | sync_game_c_mult | version-drift | 1.0.1f planet mult: Saturn +3, Neptune +4, Ceres +4 (v1.0.0n +2, +3, +3)
+planet_tags | Eris | sync_game_c_chips | version-drift | 1.0.1f Eris gives +50 Chips (v1.0.0n +40)

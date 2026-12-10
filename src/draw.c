@@ -1,4 +1,6 @@
 #include "global.h"
+#include "draw_ui.h"
+#include "core/jokers.h"
 
 #define TEXTURE_CARD_WIDTH  69
 #define TEXTURE_CARD_HEIGHT 93
@@ -11,8 +13,14 @@ int tex_jokers[2][4];
 int tex_tarots[2][2];
 int tex_boosters[2];
 int tex_blind_chips[2][3];
+static int tex_vouchers[2], tex_tags, tex_stickers, tex_stake_chips;
 
-int font_big, font_small;
+extern int g_run_info_tab;  // Run Info tab 0..2, defined and cycled by game.c / game_input.c
+
+// m6x11plus is pixel-exact only on its native 16 px grid: font_big and font_small are that
+// one atlas (one weight everywhere), font_huge its integer 2x for big numbers.
+int font_big, font_small, font_huge;
+static int font_loading;
 
 #define GAMEPAD_UI_CROSS            0
 #define GAMEPAD_UI_CIRCLE           1
@@ -83,6 +91,7 @@ void game_init_draw_load_fonts()
     // font_small = graphics_load_font("font_small.png", 6, 8, 16, 16);
     font_big = graphics_load_big_font();
     font_small = graphics_load_small_font();
+    font_loading = font_small;
 }
 
 bool game_init_draw()
@@ -168,6 +177,31 @@ bool game_init_draw()
     tex_ui_assets = graphics_load_texture_from_archive_16bit("resources/textures/1x/ui_assets.png", 0, 0);
     if (tex_ui_assets < 0) return false;
 
+    // Vouchers.png is 9 columns wide: columns 0-6 and 7-8 go to two textures like Jokers.png.
+    game_draw_loading_text("Loading Vouchers.png", COLOR_WHITE, COLOR_BLACK);
+    struct Image vouchers_image = graphics_load_image_from_archive("resources/textures/1x/Vouchers.png");
+    if (vouchers_image.data == NULL) return false;
+    for (int i = 0; i < 2; i++)
+    {
+        tex_vouchers[i] = graphics_load_texture_from_image_16bit(&vouchers_image, i * (TEXTURE_CARD_WIDTH + 2) * 7, 0);
+    }
+    graphics_destroy_image(&vouchers_image);
+    if (tex_vouchers[0] < 0 || tex_vouchers[1] < 0) return false;
+
+    game_draw_loading_text("Loading tags, stickers, stake chips", COLOR_WHITE, COLOR_BLACK);
+    if ((tex_tags = graphics_load_texture_from_archive_16bit("resources/textures/1x/tags.png", 0, 0)) < 0) return false;
+    if ((tex_stickers = graphics_load_texture_from_archive_16bit("resources/textures/1x/stickers.png", 0, 0)) < 0) return false;
+    if ((tex_stake_chips = graphics_load_texture_from_archive_16bit("resources/textures/1x/chips.png", 0, 0)) < 0) return false;
+
+    game_draw_loading_text("Loading m6x11plus.ttf", COLOR_WHITE, COLOR_BLACK);
+    // m6x11plus is pixel-exact only at its 16px grid, so the real game's single UI font
+    // replaces both bitmap fonts (they stay for the boot log, before the archive is open).
+    if ((font_big = graphics_load_ttf_font_from_archive("resources/fonts/m6x11plus.ttf", 16.0f, true)) < 0) return false;
+    font_small = font_big;
+    if ((font_huge = graphics_load_scaled_font(font_big, 2)) < 0) return false;
+
+    if (!draw_ui_init()) return false;
+
     sceKernelDcacheWritebackInvalidateAll();
 
     return true;
@@ -179,229 +213,280 @@ void game_draw_clear_loading(uint32_t color)
 {
     graphics_clear_loading_text(color);
 
-    graphics_show_loading_text(font_small, "Port by S\x82rgio Vieira", SCREEN_WIDTH - 126.0f, SCREEN_HEIGHT - 32.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
-    graphics_show_loading_text(font_small, "https://github.com/internalregister", SCREEN_WIDTH - 210.0f, SCREEN_HEIGHT - 24.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+    // Credits, bottom-right, one two-line block per developer (6 px per character).
+    graphics_show_loading_text(font_loading, "Port by S\x82rgio Vieira", SCREEN_WIDTH - 126.0f, SCREEN_HEIGHT - 48.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+    graphics_show_loading_text(font_loading, "https://github.com/internalregister", SCREEN_WIDTH - 210.0f, SCREEN_HEIGHT - 40.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
 
-    graphics_show_loading_text(font_small, "Fork by Onseshigo", SCREEN_WIDTH - 102.0f, SCREEN_HEIGHT - 16.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
-    graphics_show_loading_text(font_small, "https://github.com/onseshigo", SCREEN_WIDTH - 168.0f, SCREEN_HEIGHT - 8.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+    graphics_show_loading_text(font_loading, "Fork by Onseshigo", SCREEN_WIDTH - 102.0f, SCREEN_HEIGHT - 32.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+    graphics_show_loading_text(font_loading, "https://github.com/onseshigo", SCREEN_WIDTH - 168.0f, SCREEN_HEIGHT - 24.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+
+    graphics_show_loading_text(font_loading, "Fork by akshatgokul", SCREEN_WIDTH - 114.0f, SCREEN_HEIGHT - 16.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
+    graphics_show_loading_text(font_loading, "https://github.com/akshatgokul", SCREEN_WIDTH - 180.0f, SCREEN_HEIGHT - 8.0f, 1.0f, COLOR_LIGHT_GREY, false, COLOR_BLACK);
 }
 
 void game_draw_loading_text(const char *text, uint32_t color, uint32_t back_color)
 {
     if (g_loading_text_y == 0.0f) game_draw_clear_loading(back_color);
-    graphics_show_loading_text(font_small, text, 0, g_loading_text_y, 1.0f, color, false, COLOR_BLACK);
+    graphics_show_loading_text(font_loading, text, 0, g_loading_text_y, 1.0f, color, false, COLOR_BLACK);
     g_loading_text_y += 8.0f;
     if (g_loading_text_y >= SCREEN_HEIGHT) g_loading_text_y = 0.0f;
 }
 
+// Translucent dark well behind card areas (joker row, consumables, hand, shop slots).
+#define AREA_COLOR  0x48000000
+
+// Modal panel: dark slate body with a lighter rim and a drop shadow.
+static void game_draw_panel(float x, float y, float w, float h)
+{
+    draw_ui_rect(x + 2.0f, y + 4.0f, w, h, 5.0f, UI_SHADOW);
+    draw_ui_rect(x, y, w, h, 5.0f, UI_L_BLACK);
+    draw_ui_rect(x + 2.0f, y + 2.0f, w - 4.0f, h - 4.0f, 4.0f, UI_BLACK);
+}
+
+#define DRAW_LEFT_INFO_WIDTH 98
+
+// Big numbers (UI_definitions scale 0.8+): the 2x face when the text fits max_w, else 1x.
+static void game_draw_number(const char *text, float cx, float cy, float max_w, uint32_t color)
+{
+    int font = graphics_get_text_width(font_huge, text) <= max_w ? font_huge : font_big;
+    graphics_draw_text_center(font, text, cx, cy, 1.0f, color);
+}
+
+// "Label ....... [value]" row used by the end-of-run stats.
+static void game_draw_stat_row(float x, float y, float w, const char *label, const char *value, uint32_t value_color)
+{
+    draw_ui_rect(x, y - 6.0f, w, 18.0f, 3.0f, ui_darken(UI_BLACK, 0.2f));
+    graphics_draw_text(font_small, label, x + 5.0f, y - 2.5f, 1.0f, COLOR_WHITE);
+    float vw = MAX(graphics_get_text_width(font_big, value) + 10.0f, 30.0f);
+    draw_ui_rect(x + w - vw - 2.0f, y - 4.0f, vw, 14.0f, 3.0f, UI_L_BLACK);
+    graphics_draw_text_center(font_big, value, x + w - 2.0f - vw / 2.0f, y + 3.0f, 1.0f, value_color);
+}
+
+// Cash-out amounts read as a row of $ like the real round evaluation, right-aligned at `right`.
+static void game_draw_cash_out_money(float right, float y, int amount)
+{
+    char str[16];
+    if (amount <= 8)
+    {
+        memset(str, '$', amount);
+        str[amount] = '\0';
+    }
+    else
+    {
+        sprintf(str, "$%d", amount);
+    }
+    graphics_draw_text(font_big, str, right - graphics_get_text_width(font_big, str), y, 1.0f, UI_MONEY);
+}
+
+#define HINT_BODY_TOP       20.0f
+#define HINT_LINE_HEIGHT    13.0f
+#define HINT_BADGE_HEIGHT   17.0f
+
+static float game_hint_height(int line_count, int rarity, int compat)
+{
+    float body_height = HINT_LINE_HEIGHT * line_count + 6.0f + (compat >= 0 ? HINT_BADGE_HEIGHT + 2.0f : 0.0f);
+    return HINT_BODY_TOP + body_height + 4.0f + (rarity >= 0 ? HINT_BADGE_HEIGHT : 0.0f);
+}
+
+// Tooltip in the style of the real detailed tooltip: dark box with the title, white rounded
+// body with dark text, optional Blueprint/Brainstorm compatibility box at the foot of the body
+// (compat < 0: none) and rarity badge (rarity < 0: none). Sized to the widest line.
+static void game_draw_hint(struct DrawObject *draw, float top, const char *title, const char *lines[], int line_count, void *item, int rarity, int compat)
+{
+    float width = CARD_HINT_WIDTH;
+    float title_width = graphics_get_text_width(font_big, title) + 14.0f;
+    if (title_width > width) width = title_width;
+    for (int i = 0; i < line_count; i++)
+    {
+        float w = graphics_get_formatted_text_width(font_small, lines[i], item) + 14.0f;
+        if (w > width) width = w;
+    }
+    float body_height = HINT_LINE_HEIGHT * line_count + 6.0f + (compat >= 0 ? HINT_BADGE_HEIGHT + 2.0f : 0.0f);
+    float height = HINT_BODY_TOP + body_height + 4.0f + (rarity >= 0 ? HINT_BADGE_HEIGHT : 0.0f);
+    // Keep play-area tooltips clear of the left HUD (Chips x Mult well); Deck Info has no HUD.
+    float min_left = (g_game_state.sub_stage == GAME_SUBSTAGE_DECK_INFO) ? 42.0f : (DRAW_LEFT_INFO_WIDTH + 4.0f);
+    float left = CLAMP(draw->x + CARD_WIDTH / 2.0f - width / 2.0f, min_left, SCREEN_WIDTH - width - 2.0f);
+    top = CLAMP(top, 2.0f, SCREEN_HEIGHT - height - 4.0f);
+    float center = left + width / 2.0f;
+
+    draw_ui_rect(left + 1.0f, top + 3.0f, width, height, 4.0f, UI_SHADOW);
+    draw_ui_rect(left, top, width, height, 4.0f, UI_L_BLACK);
+    draw_ui_rect(left + 1.0f, top + 1.0f, width - 2.0f, height - 2.0f, 4.0f, UI_BLACK);
+    graphics_draw_text_center(font_big, title, center, top + 10.0f, 1.0f, COLOR_WHITE);
+
+    draw_ui_rect(left + 3.0f, top + HINT_BODY_TOP, width - 6.0f, body_height, 3.0f, COLOR_WHITE);
+    for (int i = 0; i < line_count; i++)
+    {
+        graphics_draw_text_formatted_center(font_small, lines[i], item, center, top + HINT_BODY_TOP + 3.0f + HINT_LINE_HEIGHT / 2.0f + HINT_LINE_HEIGHT * i, 1.0f, UI_TEXT_DARK);
+    }
+
+    if (compat >= 0)
+    {
+        // G.FUNCS.blueprint_compat: localized k_compatible / k_incompatible on a JOKER_GREY-mixed box
+        const char *text = compat ? "compatible" : "incompatible";
+        float badge_w = graphics_get_text_width(font_small, text) + 12.0f;
+        float badge_y = top + HINT_BODY_TOP + body_height - HINT_BADGE_HEIGHT + 1.0f;
+        draw_ui_rect(center - badge_w / 2.0f, badge_y, badge_w, 13.0f, 3.0f, ui_mix(compat ? UI_GREEN : UI_RED, UI_JOKER_GREY, 0.8f));
+        graphics_draw_text_center(font_small, text, center, badge_y + 6.5f, 1.0f, COLOR_WHITE);
+    }
+
+    if (rarity >= 0)
+    {
+        static const char *names[JOKER_RARITY_COUNT] = { "Common", "Uncommon", "Rare", "Legendary" };
+        static const uint32_t colors[JOKER_RARITY_COUNT] = { UI_BLUE, UI_GREEN, UI_RED, UI_PURPLE };
+        float badge_w = graphics_get_text_width(font_small, names[rarity]) + 16.0f;
+        float badge_y = top + HINT_BODY_TOP + body_height + 2.0f;
+        draw_ui_box(center - badge_w / 2.0f, badge_y, badge_w, 13.0f, colors[rarity]);
+        graphics_draw_text_center(font_small, names[rarity], center, badge_y + 6.5f, 1.0f, COLOR_WHITE);
+    }
+}
+
+// Card:hover only builds a popup for cards facing front.
 void game_draw_card_hint(struct Card *card)
 {
-    int line_count = 1;
-    if (card->extra_chips > 0) line_count++;
-    if (card->enhancement != CARD_ENHANCEMENT_NONE && card->enhancement != CARD_ENHANCEMENT_STONE) line_count++;
-    if (card->edition != CARD_EDITION_BASE) line_count++;
+    if (card->face_down) return;
 
-    float left = card->draw.x - CARD_HINT_WIDTH / 2.0f + CARD_WIDTH / 2.0f;
-    if (left > SCREEN_WIDTH - CARD_HINT_WIDTH)
+    const char *lines[4];
+    char line_buf[2][32];
+    int line_count = 0;
+
+    if (card->debuffed)
     {
-        left = SCREEN_WIDTH - CARD_HINT_WIDTH;
+        // debuffed_playing_card (en-us.lua) replaces the card's own description
+        lines[line_count++] = "Scores no chips";
+        lines[line_count++] = "and all abilities";
+        lines[line_count++] = "are disabled";
     }
-    float height = CARD_HINT_MIN_HEIGHT + 8.0f * line_count;
-    float top = card->draw.y - height - 4.0f;
-    if (top < 0.0f)
+    else
     {
-        top = card->draw.y + CARD_HEIGHT + 4.0f;
-    }
-    graphics_set_texture(-1, -1);
-    graphics_draw_quad(left, top, CARD_HINT_WIDTH, height, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad(left + 2, top + CARD_HINT_MIN_HEIGHT - 12.0f, CARD_HINT_WIDTH - 4, 8.0f * line_count + 8.0f, 0, 0, 0, 0, COLOR_WHITE);
-
-    char str[64];
-    game_set_card_name(card, str);
-    graphics_draw_text_center(font_small, str, left + CARD_HINT_WIDTH / 2.0f, top + 10.0f, 1.0f, COLOR_WHITE);
-
-    sprintf(str, "#3+%d#- chips", game_util_get_card_original_chips(card));
-    float text_y = top + 14.0f + 12.0f;
-    graphics_draw_text_formatted_center(font_small, str, NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-    text_y += 8.0f;
-
-    if (card->extra_chips > 0)
-    {
-        sprintf(str, "#3+%d#- extra chips", card->extra_chips);
-        graphics_draw_text_formatted_center(font_small, str, NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-        text_y += 8.0f;
+        sprintf(line_buf[0], "#3+%d#- chips", game_util_get_card_original_chips(card));
+        lines[line_count++] = line_buf[0];
+        if (card->extra_chips > 0)
+        {
+            sprintf(line_buf[1], "#3+%d#- extra chips", card->extra_chips);
+            lines[line_count++] = line_buf[1];
+        }
+        if (card->enhancement != CARD_ENHANCEMENT_NONE && card->enhancement != CARD_ENHANCEMENT_STONE) lines[line_count++] = g_enhancement_hint[card->enhancement];
+        if (card->edition != CARD_EDITION_BASE) lines[line_count++] = g_edition_hint[card->edition];
     }
 
-    if (card->enhancement != CARD_ENHANCEMENT_NONE && card->enhancement != CARD_ENHANCEMENT_STONE)
-    {
-        graphics_draw_text_formatted_center(font_small, g_enhancement_hint[card->enhancement], NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-        text_y += 8.0f;
-    }
-
-    if (card->edition != CARD_EDITION_BASE)
-    {
-        graphics_draw_text_formatted_center(font_small, g_edition_hint[card->edition], NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-    }
+    char name[64];
+    game_set_card_name(card, name);
+    float height = game_hint_height(line_count, -1, -1);
+    float top = card->draw.y - height - 6.0f;
+    if (top < 4.0f) top = card->draw.y + CARD_HEIGHT + 6.0f;
+    game_draw_hint(&card->draw, top, name, lines, line_count, NULL, -1, -1);
 }
 
 void game_draw_joker_hint(struct Joker *joker)
 {
+    if (joker->face_down) return;
+
+    const char *lines[HINT_JOKER_TYPE_LENGTH + 4];
+    char perish_line[32];
     int line_count = 0;
-    for (int i = HINT_JOKER_TYPE_LENGTH - 1; i >= 0; i--)
+    if (joker->debuffed)
     {
-        if (g_joker_types[joker->type].hint_lines[i][0] != '\0')
+        // debuffed_default (en-us.lua)
+        lines[line_count++] = "All abilities";
+        lines[line_count++] = "are disabled";
+    }
+    else
+    {
+        for (int i = 0; i < HINT_JOKER_TYPE_LENGTH; i++)
         {
-            line_count = i + 1;
-            break;
+            if (g_joker_types[joker->type].hint_lines[i][0] != '\0') line_count = i + 1;
         }
+        for (int i = 0; i < line_count; i++) lines[i] = g_joker_types[joker->type].hint_lines[i];
     }
-
-    float top = joker->draw.y + CARD_HEIGHT + 4.0f;
-    float height = CARD_HINT_MIN_HEIGHT + 8.0f * line_count + 10.0f + (joker->edition != CARD_EDITION_BASE ? 10.0f : 0.0f);
-    float left = joker->draw.x - CARD_HINT_WIDTH / 2.0f + CARD_WIDTH / 2.0f;
-    if (left > SCREEN_WIDTH - CARD_HINT_WIDTH)
+    if (joker->edition != CARD_EDITION_BASE) lines[line_count++] = g_edition_hint[joker->edition];
+    // Sticker info boxes (en-us.lua eternal / perishable / rental), one line each.
+    if (joker->eternal) lines[line_count++] = "#5Eternal#-: can't be sold";
+    if (joker->perishable)
     {
-        left = SCREEN_WIDTH - CARD_HINT_WIDTH;
+        sprintf(perish_line, "#5Perishable#-: %d rounds left", joker->perish_tally);
+        lines[line_count++] = perish_line;
     }
+    if (joker->rental) lines[line_count++] = "#5Rental#-: lose #4$3#- per round";
 
-    if (top + height > SCREEN_HEIGHT)
+    // Compatibility only means something for a copy joker in the owned joker row.
+    int compat = -1;
+    long index = joker - g_game_state.jokers.jokers;
+    if ((joker->type == JOKER_TYPE_BLUEPRINT || joker->type == JOKER_TYPE_BRAINSTORM) && index >= 0 && index < g_game_state.jokers.joker_count)
     {
-        top = joker->draw.y - height - 4.0f;
+        compat = joker_is_copy_compatible(g_game_state.jokers.jokers, g_game_state.jokers.joker_count, (int)index);
     }
 
-    graphics_set_texture(-1, -1);
-    graphics_draw_quad(left, top, CARD_HINT_WIDTH, height, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad(left + 2, top + CARD_HINT_MIN_HEIGHT - 12.0f, CARD_HINT_WIDTH - 4, height - CARD_HINT_MIN_HEIGHT + 8.0f, 0, 0, 0, 0, COLOR_WHITE);
-
-    graphics_draw_text_center(font_small, g_joker_types[joker->type].name, left + CARD_HINT_WIDTH / 2.0f, top + 10.0f, 1.0f, COLOR_WHITE);
-
-    for (int i = 0; i < line_count; i++)
-    {
-        graphics_draw_text_formatted_center(font_small, g_joker_types[joker->type].hint_lines[i], (void*)joker, left + CARD_HINT_WIDTH / 2.0f, top + 14.0f + 12.0f + (8.0f * i), 1.0f, COLOR_BLACK);
-    }
-
-    float current_y = top + 14.0f + 12.0f + (8.0f * line_count);
-
-    if (joker->edition != CARD_EDITION_BASE)
-    {
-        graphics_draw_text_formatted_center(font_small, g_edition_hint[joker->edition], NULL, left + CARD_HINT_WIDTH / 2.0f, current_y + 2.0f, 1.0f, COLOR_BLACK);
-        current_y += 10.0f;
-    }
-
-    graphics_draw_text_formatted_center(font_small, g_rarity_hint[g_joker_types[joker->type].rarity], NULL, left + CARD_HINT_WIDTH / 2.0f, current_y + 2.0f, 1.0f, COLOR_BLACK);
+    float height = game_hint_height(line_count, g_joker_types[joker->type].rarity, compat);
+    float top = joker->draw.y + CARD_HEIGHT + 6.0f;
+    if (top + height > SCREEN_HEIGHT - 2.0f) top = joker->draw.y - height - 6.0f;
+    game_draw_hint(&joker->draw, top, g_joker_types[joker->type].name, lines, line_count, (void*)joker, g_joker_types[joker->type].rarity, compat);
 }
 
 void game_draw_tarot_hint(struct Tarot *tarot)
 {
+    const char *lines[HINT_TAROT_TYPE_LENGTH];
     int line_count = 0;
-    for (int i = HINT_TAROT_TYPE_LENGTH - 1; i >= 0; i--)
+    for (int i = 0; i < HINT_TAROT_TYPE_LENGTH; i++)
     {
-        if (g_tarot_types[tarot->type].hint_lines[i][0] != '\0')
-        {
-            line_count = i + 1;
-            break;
-        }
+        if (g_tarot_types[tarot->type].hint_lines[i][0] != '\0') line_count = i + 1;
     }
+    for (int i = 0; i < line_count; i++) lines[i] = g_tarot_types[tarot->type].hint_lines[i];
 
-    float top = tarot->draw.y + CARD_HEIGHT + 4.0f;
-    float height = CARD_HINT_MIN_HEIGHT + 8.0f * line_count;
-    float left = tarot->draw.x - CARD_HINT_WIDTH / 2.0f + CARD_WIDTH / 2.0f;
-    if (left > SCREEN_WIDTH - CARD_HINT_WIDTH)
+    float height = game_hint_height(line_count, -1, -1);
+    float top = tarot->draw.y + CARD_HEIGHT + 6.0f;
+    if (top + height > SCREEN_HEIGHT - 2.0f) top = tarot->draw.y - height - 6.0f;
+    game_draw_hint(&tarot->draw, top, g_tarot_types[tarot->type].name, lines, line_count, (void*)tarot, -1, -1);
+}
+
+void game_draw_spectral_hint(struct Spectral *spectral)
+{
+    struct SpectralType *spectral_type = &g_spectral_types[spectral->type];
+    const char *lines[HINT_SPECTRAL_TYPE_LENGTH];
+    int line_count = 0;
+    for (int i = 0; i < HINT_SPECTRAL_TYPE_LENGTH; i++)
     {
-        left = SCREEN_WIDTH - CARD_HINT_WIDTH;
+        if (spectral_type->hint_lines[i][0] != '\0') line_count = i + 1;
     }
+    for (int i = 0; i < line_count; i++) lines[i] = spectral_type->hint_lines[i];
 
-    if (top + height > SCREEN_HEIGHT)
-    {
-        top = tarot->draw.y - height - 4.0f;
-    }
-
-    graphics_set_texture(-1, -1);
-    graphics_draw_quad(left, top, CARD_HINT_WIDTH, height, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad(left + 2, top + CARD_HINT_MIN_HEIGHT - 12.0f, CARD_HINT_WIDTH - 4, 8.0f * line_count + 8.0f, 0, 0, 0, 0, COLOR_WHITE);
-
-    graphics_draw_text_center(font_small, g_tarot_types[tarot->type].name, left + CARD_HINT_WIDTH / 2.0f, top + 10.0f, 1.0f, COLOR_WHITE);
-
-
-    for (int i = 0; i < line_count; i++)
-    {
-        graphics_draw_text_formatted_center(font_small, g_tarot_types[tarot->type].hint_lines[i], (void*)tarot, left + CARD_HINT_WIDTH / 2.0f, top + 14.0f + 12.0f + (8.0f * i), 1.0f, COLOR_BLACK);
-    }
+    float height = game_hint_height(line_count, -1, -1);
+    float top = spectral->draw.y + CARD_HEIGHT + 6.0f;
+    if (top + height > SCREEN_HEIGHT - 2.0f) top = spectral->draw.y - height - 6.0f;
+    game_draw_hint(&spectral->draw, top, spectral_type->name, lines, line_count, (void*)spectral, -1, -1);
 }
 
 void game_draw_planet_hint(struct Planet *planet)
 {
-    char str[32];
-    int line_count = 4;
-
-    float top = planet->draw.y + CARD_HEIGHT + 4.0f;
-    float height = CARD_HINT_MIN_HEIGHT + 8.0f * line_count;
-    float left = planet->draw.x - CARD_HINT_WIDTH / 2.0f + CARD_WIDTH / 2.0f;
-    if (left > SCREEN_WIDTH - CARD_HINT_WIDTH)
-    {
-        left = SCREEN_WIDTH - CARD_HINT_WIDTH;
-    }
-
-    if (top + height > SCREEN_HEIGHT)
-    {
-        top = planet->draw.y - height - 4.0f;
-    }
-
-    graphics_set_texture(-1, -1);
-    graphics_draw_quad(left, top, CARD_HINT_WIDTH, height, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad(left + 2, top + CARD_HINT_MIN_HEIGHT - 12.0f, CARD_HINT_WIDTH - 4, 8.0f * line_count + 8.0f, 0, 0, 0, 0, COLOR_WHITE);
-
-    graphics_draw_text_center(font_small, g_planet_types[planet->type].name, left + CARD_HINT_WIDTH / 2.0f, top + 10.0f, 1.0f, COLOR_WHITE);
-
     struct PlanetType *planet_type = &(g_planet_types[planet->type]);
+    char line_buf[4][32];
+    const char *lines[4] = { line_buf[0], line_buf[1], line_buf[2], line_buf[3] };
+    sprintf(line_buf[0], "[lvl.%d] Level Up", g_game_state.poker_hand_level[planet_type->poker_hand]);
+    sprintf(line_buf[1], "#5%s", g_poker_hand_names[planet_type->poker_hand]);
+    sprintf(line_buf[2], "#2+%d#- Mult and", planet_type->mult);
+    sprintf(line_buf[3], "#3+%d#- chips", planet_type->chips);
 
-    float text_y = top + 14.0f + 12.0f;
-    sprintf(str, "[lvl.%d] Level Up", g_game_state.poker_hand_level[planet_type->poker_hand]);
-    graphics_draw_text_formatted_center(font_small, str, (void*)planet, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-    text_y += 8.0f;
-    sprintf(str, "#5%s", g_poker_hand_names[planet_type->poker_hand]);
-    graphics_draw_text_formatted_center(font_small, str, (void*)planet, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-    text_y += 8.0f;
-    sprintf(str, "#2+%d#- Mult and", planet_type->mult);
-    graphics_draw_text_formatted_center(font_small, str, NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
-    text_y += 8.0f;
-    sprintf(str, "#3+%d#- chips", planet_type->chips);
-    graphics_draw_text_formatted_center(font_small, str, NULL, left + CARD_HINT_WIDTH / 2.0f, text_y, 1.0f, COLOR_BLACK);
+    float height = game_hint_height(4, -1, -1);
+    float top = planet->draw.y + CARD_HEIGHT + 6.0f;
+    if (top + height > SCREEN_HEIGHT - 2.0f) top = planet->draw.y - height - 6.0f;
+    game_draw_hint(&planet->draw, top, planet_type->name, lines, 4, (void*)planet, -1, -1);
 }
 
 void game_draw_booster_hint(struct BoosterPack *booster)
 {
     struct BoosterPackType *booster_type = &(g_booster_types[booster->type][booster->size][booster->image]);
-
+    const char *lines[HINT_BOOSTER_TYPE_LENGTH];
     int line_count = 0;
-    for (int i = HINT_BOOSTER_TYPE_LENGTH - 1; i >= 0; i--)
+    for (int i = 0; i < HINT_BOOSTER_TYPE_LENGTH; i++)
     {
-        if (booster_type->hint_lines[i][0] != '\0')
-        {
-            line_count = i + 1;
-            break;
-        }
+        if (booster_type->hint_lines[i][0] != '\0') line_count = i + 1;
     }
+    for (int i = 0; i < line_count; i++) lines[i] = booster_type->hint_lines[i];
 
-    float top = booster->draw.y + CARD_HEIGHT + 4.0f;
-    float height = CARD_HINT_MIN_HEIGHT + 8.0f * line_count;
-    float left = booster->draw.x - CARD_HINT_WIDTH / 2.0f + CARD_WIDTH / 2.0f;
-
-    if (top + height > SCREEN_HEIGHT)
-    {
-        top = booster->draw.y - height - 14.0f;
-    }
-
-    graphics_set_texture(-1, -1);
-    graphics_draw_quad(left, top, CARD_HINT_WIDTH, height, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad(left + 2, top + CARD_HINT_MIN_HEIGHT - 12.0f, CARD_HINT_WIDTH - 4, 8.0f * line_count + 8.0f, 0, 0, 0, 0, COLOR_WHITE);
-
-    graphics_draw_text_center(font_small, booster_type->name, left + CARD_HINT_WIDTH / 2.0f, top + 10.0f, 1.0f, COLOR_WHITE);
-
-    for (int i = 0; i < line_count; i++)
-    {
-        graphics_draw_text_formatted_center(font_small, booster_type->hint_lines[i], NULL, left + CARD_HINT_WIDTH / 2.0f, top + 14.0f + 12.0f + (8.0f * i), 1.0f, COLOR_BLACK);
-    }
+    float height = game_hint_height(line_count, -1, -1);
+    float top = booster->draw.y - height - 18.0f;
+    if (top < 4.0f) top = booster->draw.y + BOOSTER_HEIGHT + 6.0f;
+    game_draw_hint(&booster->draw, top, booster_type->name, lines, line_count, NULL, -1, -1);
 }
 
 bool g_freeze_cards = false;
@@ -492,6 +577,95 @@ void game_draw_get_oscillating_position(struct DrawObject *draw, float *x, float
     }
 }
 
+#define CARD_SHADOW_COLOR   0x60000000
+
+// Balatro's card shadow: the card's own silhouette in translucent black, pushed down and away
+// from the screen centre (the parallax of the real shadow). Caller binds the sprite's texture.
+static void game_draw_sprite_shadow(float x, float y, float w, float h, int u, int v, float angle)
+{
+    float dx = (x + w / 2.0f - SCREEN_WIDTH / 2.0f) * 0.015f;
+    graphics_draw_rotated_quad(x + dx, y + 3.0f, w, h, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, CARD_SHADOW_COLOR, angle);
+}
+
+// debuff.fs keeps 70% of the sprite and lays a 30% desaturated, darkened copy over it; on the
+// PSP the vertex colour does the darkening and draw_ui_debuff_overlay adds the red X.
+#define DEBUFF_TINT 0xFFA0A0A0
+
+// The selected deck's Back sprite in Enhancers.png (game.lua P_CENTERS b_* pos). Binds tex_enhancers.
+static void game_bind_deck_back(int *u, int *v)
+{
+    const struct DeckDef *deck = &g_deck_defs[CLAMP(g_game_state.selected_deck, 0, DECK_TYPE_COUNT - 1)];
+    *u = 1 + deck->u * (TEXTURE_CARD_WIDTH + 2);
+    *v = 1 + deck->v * (TEXTURE_CARD_HEIGHT + 2);
+    graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
+}
+
+// Face-down cards and jokers show the deck back (the draw pile's sprite).
+static void game_draw_card_back(float x, float y, float w, float h, float angle)
+{
+    int u, v;
+    game_bind_deck_back(&u, &v);
+    game_draw_sprite_shadow(x, y, w, h, u, v, angle);
+    graphics_draw_rotated_quad(x, y, w, h, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
+}
+
+#define TAG_SPRITE_SIZE     34
+#define STAKE_SPRITE_SIZE   29
+
+static void game_draw_tag_icon(int type, float x, float y, float size, uint32_t tint)
+{
+    const struct TagDef *tag = &g_tag_defs[type];
+    graphics_set_texture(tex_tags, GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_quad(x, y, size, size, tag->u * TAG_SPRITE_SIZE, tag->v * TAG_SPRITE_SIZE, TAG_SPRITE_SIZE, TAG_SPRITE_SIZE, tint);
+}
+
+// get_stake_sprite: chips.png, G.P_STAKES pos (Black and Blue swap columns in the atlas).
+static void game_draw_stake_chip(int stake, float x, float y, float size)
+{
+    static const struct TexCoords pos[STAKE_COUNT] = { {0, 0}, {1, 0}, {2, 0}, {4, 0}, {3, 0}, {0, 1}, {1, 1}, {2, 1} };
+    stake = CLAMP(stake, 0, STAKE_COUNT - 1);
+    graphics_set_texture(tex_stake_chips, GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_quad(x, y, size, size, pos[stake].x * STAKE_SPRITE_SIZE, pos[stake].y * STAKE_SPRITE_SIZE, STAKE_SPRITE_SIZE, STAKE_SPRITE_SIZE, COLOR_WHITE);
+}
+
+// Voucher sprite from the two Vouchers.png textures (columns 0-6 / 7-8). Returns the texture
+// coordinates of the sprite after binding its texture.
+static void game_bind_voucher(int type, int *u, int *v)
+{
+    const struct VoucherDef *def = &g_voucher_defs[type];
+    int tex_x = def->u / 7;
+    *u = 1 + (def->u - tex_x * 7) * (TEXTURE_CARD_WIDTH + 2);
+    *v = 1 + def->v * (TEXTURE_CARD_HEIGHT + 2);
+    graphics_set_texture(tex_vouchers[tex_x], GRAPHICS_TEXTURE_FILTER_LINEAR);
+}
+
+// Negative edition: inverted colours where the sprite is opaque.
+static void game_draw_negative_begin()
+{
+    graphics_flush_quads();
+    sceGuEnable(GU_COLOR_LOGIC_OP);
+    sceGuLogicalOp(GU_COPY_INVERTED);
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xFF);
+}
+
+static void game_draw_negative_end()
+{
+    graphics_flush_quads();
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuDisable(GU_COLOR_LOGIC_OP);
+}
+
+// Cerulean Bell: the forced card cannot be deselected, so it carries a pill in the boss's colour.
+static void game_draw_forced_badge(float x, float y, float w)
+{
+    const char *text = "Forced";
+    static float bw = 0.0f;
+    if (bw == 0.0f) bw = graphics_get_text_width(font_small, text) + 10.0f;
+    draw_ui_box(x + (w - bw) / 2.0f, y - 8.0f, bw, 14.0f, g_blind_types[GAME_BLIND_CERULEAN_BELL].color);
+    graphics_draw_text_center(font_small, text, x + w / 2.0f, y - 1.0f, 1.0f, COLOR_WHITE);
+}
+
 void game_draw_card(struct Card *card, struct DrawObject *draw_override)
 {
     struct DrawObject *draw = &card->draw;
@@ -512,34 +686,84 @@ void game_draw_card(struct Card *card, struct DrawObject *draw_override)
     // deck-info rendering).
     float angle = -(SCREEN_WIDTH/2-x)/2000.0f;
 
-    graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[card->enhancement].x, g_enhancement_tex_coords[card->enhancement].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
-
-    if (card->enhancement != CARD_ENHANCEMENT_STONE)
+    if (card->face_down)
     {
-        if (card->rank < 7)
-        {
-            graphics_set_texture(tex_deck, GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * card->rank, 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
-        }
-        else
-        {
-            graphics_set_texture(tex_deck2, GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * (card->rank - 7), 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, angle);
-        }
+        game_draw_card_back(x, y, w, h, angle);
     }
-
-    if (card->edition != CARD_EDITION_BASE && card->edition != CARD_EDITION_NEGATIVE)
+    else
     {
-        graphics_set_texture(tex_editions, GRAPHICS_TEXTURE_FILTER_LINEAR);
-        graphics_draw_rotated_quad(x, y, w, h, g_editions_tex_coords[card->edition].x, g_editions_tex_coords[card->edition].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, 0x7FFFFFFF, card->draw.angle);
+        uint32_t tint = card->debuffed ? DEBUFF_TINT : COLOR_WHITE;
+        graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
+        game_draw_sprite_shadow(x, y, w, h, g_enhancement_tex_coords[card->enhancement].x, g_enhancement_tex_coords[card->enhancement].y, angle);
+        graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[card->enhancement].x, g_enhancement_tex_coords[card->enhancement].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, tint, angle);
+
+        if (card->enhancement != CARD_ENHANCEMENT_STONE)
+        {
+            if (card->rank < 7)
+            {
+                graphics_set_texture(tex_deck, GRAPHICS_TEXTURE_FILTER_LINEAR);
+                graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * card->rank, 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, tint, angle);
+            }
+            else
+            {
+                graphics_set_texture(tex_deck2, GRAPHICS_TEXTURE_FILTER_LINEAR);
+                graphics_draw_rotated_quad(x, y, w, h, 1 + (TEXTURE_CARD_WIDTH + 2) * (card->rank - 7), 1 + (TEXTURE_CARD_HEIGHT + 2) * card->suit, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, tint, angle);
+            }
+        }
+
+        if (card->edition != CARD_EDITION_BASE && card->edition != CARD_EDITION_NEGATIVE)
+        {
+            graphics_set_texture(tex_editions, GRAPHICS_TEXTURE_FILTER_LINEAR);
+            graphics_draw_rotated_quad(x, y, w, h, g_editions_tex_coords[card->edition].x, g_editions_tex_coords[card->edition].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, 0x7FFFFFFF, angle);
+        }
+
+        if (card->debuffed) draw_ui_debuff_overlay(x, y, w, h, angle);
     }
 
     if (card->draw.white_factor > 0.0f)
     {
         graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
         uint32_t color = 0xFFFFFF | ((uint32_t)(255.0f * (card->draw.white_factor > 1.0f ? 1.0f : card->draw.white_factor))<<24);
-        graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].x, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, color, card->draw.angle);
+        graphics_draw_rotated_quad(x, y, w, h, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].x, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, color, angle);
+    }
+
+    if (card->forced_selection) game_draw_forced_badge(x, y, w);
+}
+
+// G.C.ETERNAL from 1.0.0n globals.lua; PERISHABLE / RENTAL from 1.0.1o globals.lua.
+#define UI_ETERNAL      UI_HEX(0xC75985)
+#define UI_PERISHABLE   UI_HEX(0x4F5DA1)
+#define UI_RENTAL       UI_HEX(0xB18F43)
+
+static void game_draw_sticker_badge(float x, float y, const char *text, uint32_t color)
+{
+    float bw = graphics_get_text_width(font_small, text) + 8.0f;
+    draw_ui_box(x, y, bw, 13.0f, color);
+    graphics_draw_text_center(font_small, text, x + bw / 2.0f, y + 6.5f, 1.0f, COLOR_WHITE);
+}
+
+// Eternal is the sticker sprite (stickers.png 0,0, drawn over the whole card like the real
+// shared sticker). 1.0.0n's atlas has no Perishable/Rental art, so those are badges in their
+// 1.0.1o colours: rounds left, and the $3 rent.
+static void game_draw_joker_stickers(struct Joker *joker, float x, float y, float w, float h)
+{
+    if (joker->eternal)
+    {
+        graphics_set_texture(tex_stickers, GRAPHICS_TEXTURE_FILTER_LINEAR);
+        graphics_draw_rotated_quad(x, y, w, h, 1, 1, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, joker->draw.angle);
+    }
+    float by = y + 2.0f;
+    char str[8];
+    if (joker->perishable)
+    {
+        sprintf(str, "%d", joker->perish_tally);
+        game_draw_sticker_badge(x + 2.0f, by, str, UI_PERISHABLE);
+        by += 15.0f;
+    }
+    if (joker->rental)
+    {
+        sprintf(str, "$%d", STAKE_RENTAL_FEE);
+        game_draw_sticker_badge(x + 2.0f, by, str, UI_RENTAL);
     }
 }
 
@@ -557,22 +781,23 @@ void game_draw_joker(struct Joker *joker)
     y -= ((CARD_HEIGHT * joker->draw.scale) - CARD_HEIGHT) / 2.0f;
     float w = CARD_WIDTH * joker->draw.scale;
     float h = CARD_HEIGHT * joker->draw.scale;
+    int u = 1 + (joker_type->u - tex_joker_x * 7) * (TEXTURE_CARD_WIDTH + 2);
+    int v = 1 + (joker_type->v - tex_joker_y * 5) * (TEXTURE_CARD_HEIGHT + 2);
 
-    if (joker->edition == CARD_EDITION_NEGATIVE)
+    if (joker->face_down)
     {
-        graphics_flush_quads();
-        sceGuEnable(GU_COLOR_LOGIC_OP);
-        sceGuLogicalOp(GU_COPY_INVERTED);
-        sceGuEnable(GU_ALPHA_TEST);
-        sceGuAlphaFunc(GU_GREATER, 0, 0xFF);
+        game_draw_card_back(x, y, w, h, joker->draw.angle);
+        return;
     }
 
+    uint32_t tint = joker->debuffed ? DEBUFF_TINT : COLOR_WHITE;
     graphics_set_texture(tex_jokers[tex_joker_x][tex_joker_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_rotated_quad(
-        x, y, w, h,
-        1 + (joker_type->u - tex_joker_x * 7) * (TEXTURE_CARD_WIDTH + 2),
-        1 + (joker_type->v - tex_joker_y * 5) * (TEXTURE_CARD_HEIGHT + 2),
-        TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, 0xFFFFFFFF, joker->draw.angle);
+    game_draw_sprite_shadow(x, y, w, h, u, v, joker->draw.angle);
+
+    if (joker->edition == CARD_EDITION_NEGATIVE) game_draw_negative_begin();
+
+    graphics_set_texture(tex_jokers[tex_joker_x][tex_joker_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_rotated_quad(x, y, w, h, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, tint, joker->draw.angle);
 
     if (joker->type == JOKER_TYPE_HOLOGRAM)
     {
@@ -583,21 +808,20 @@ void game_draw_joker(struct Joker *joker)
             x, y, w, h,
             1 + (2 - tex_joker_x * 7) * (TEXTURE_CARD_WIDTH + 2),
             1 + (9 - tex_joker_y * 5) * (TEXTURE_CARD_HEIGHT + 2),
-            TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, 0xFFFFFFFF, joker->draw.angle);
+            TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, tint, joker->draw.angle);
     }
 
-    if (joker->edition == CARD_EDITION_NEGATIVE)
-    {
-        graphics_flush_quads();
-        sceGuDisable(GU_ALPHA_TEST);
-        sceGuDisable(GU_COLOR_LOGIC_OP);
-    }
+    if (joker->edition == CARD_EDITION_NEGATIVE) game_draw_negative_end();
 
     if (joker->edition != CARD_EDITION_BASE && joker->edition != CARD_EDITION_NEGATIVE)
     {
         graphics_set_texture(tex_editions, GRAPHICS_TEXTURE_FILTER_LINEAR);
         graphics_draw_rotated_quad(x, y, w, h, g_editions_tex_coords[joker->edition].x, g_editions_tex_coords[joker->edition].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, 0x7FFFFFFF, joker->draw.angle);
     }
+
+    if (joker->debuffed) draw_ui_debuff_overlay(x, y, w, h, joker->draw.angle);
+
+    game_draw_joker_stickers(joker, x, y, w, h);
 }
 
 void game_draw_card_frame(struct DrawObject *draw)
@@ -623,27 +847,32 @@ void game_draw_booster_frame(struct DrawObject *draw)
 void game_draw_item_button(struct DrawObject *draw, int gamepad_ui, char *text, char *text2, uint32_t button_color, bool left)
 {
     float item_x = draw->x, item_y = draw->y;
-    float x = left ? item_x - 40.0f : item_x + CARD_WIDTH;
-    float height = text2 != NULL ? 35.0f : 30.0f;
-    graphics_set_no_texture();
-    graphics_draw_quad(x, item_y + (CARD_HEIGHT / 2.0f) - 20.0f, 40.0f, height, 0, 0, 0, 0, button_color);
+    float tw = graphics_get_text_width(font_big, text);
+    if (text2 != NULL) tw = MAX(tw, graphics_get_text_width(font_big, text2));
+    float w = MAX(42.0f, tw + 10.0f);
+    float x = left ? item_x - w - 2.0f : item_x + CARD_WIDTH + 2.0f;
+    if (left && x < DRAW_LEFT_INFO_WIDTH + 2.0f) x = item_x + CARD_WIDTH + 2.0f;
+    if (!left && x + w > SCREEN_WIDTH - 2.0f) x = SCREEN_WIDTH - w - 2.0f;
+    float height = text2 != NULL ? 44.0f : 31.0f;
+    float y = item_y + (CARD_HEIGHT - height) / 2.0f;
+    draw_ui_button(x, y, w, height, button_color, false);
     graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_quad(x + 7.0f, item_y + (CARD_HEIGHT / 2.0f) - 22.0f, 18.0f, 18.0f,
+    graphics_draw_quad(x + w / 2.0f - 8.0f, y + 1.0f, 16.0f, 16.0f,
         g_gamepad_ui_text_coords[gamepad_ui].x,
         g_gamepad_ui_text_coords[gamepad_ui].y,
         32, 32, COLOR_WHITE);
-    graphics_draw_text_center(font_small, text, x + 20.0f, item_y + (CARD_HEIGHT / 2.0f), 1.0f, COLOR_WHITE);
-    if (text2 != NULL) graphics_draw_text_center(font_small, text2, x + 20.0f, item_y + (CARD_HEIGHT / 2.0f) + 10.0f, 1.0f, COLOR_WHITE);
+    graphics_draw_text_center(font_big, text, x + w / 2.0f, y + 23.0f, 1.0f, COLOR_WHITE);
+    if (text2 != NULL) graphics_draw_text_center(font_big, text2, x + w / 2.0f, y + 36.0f, 1.0f, COLOR_WHITE);
 }
 
 void game_draw_price_tag(struct DrawObject *draw, int price)
 {
-    float card_x = draw->x, card_y = draw->y;
-    graphics_set_no_texture();
-    graphics_draw_quad(card_x + (CARD_WIDTH / 2.0f) - 15.0f, card_y - 15.0f, 30.0f, 16.0f, 0, 0, 0, 0, COLOR_DARK_GREY_2);
     char str[16];
     sprintf(str, "$%d", price);
-    graphics_draw_text_center(font_small, str, card_x + (CARD_WIDTH / 2.0f), card_y - 7.0f, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
+    float w = graphics_get_text_width(font_big, str) + 10.0f;
+    float x = draw->x + CARD_WIDTH / 2.0f - w / 2.0f;
+    draw_ui_box(x, draw->y - 16.0f, w, 14.0f, UI_BLACK);
+    graphics_draw_text_center(font_big, str, draw->x + CARD_WIDTH / 2.0f, draw->y - 9.0f, 1.0f, UI_MONEY);
 }
 
 void game_draw_tarot(struct Tarot *tarot)
@@ -657,16 +886,44 @@ void game_draw_tarot(struct Tarot *tarot)
     game_draw_get_oscillating_position(&(tarot->draw), &x, &y);
 
     graphics_set_texture(tex_tarots[tex_tarot_x][tex_tarot_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    game_draw_sprite_shadow(x, y, CARD_WIDTH, CARD_HEIGHT, 1 + (tarot_type->u - tex_tarot_x * 7) * (TEXTURE_CARD_WIDTH + 2), 1 + (tarot_type->v - tex_tarot_y * 5) * (TEXTURE_CARD_HEIGHT + 2), tarot->draw.angle);
+    if (tarot->edition == CARD_EDITION_NEGATIVE) game_draw_negative_begin();
     graphics_draw_rotated_quad(
         x, y, CARD_WIDTH, CARD_HEIGHT,
         1 + (tarot_type->u - tex_tarot_x * 7) * (TEXTURE_CARD_WIDTH + 2),
         1 + (tarot_type->v - tex_tarot_y * 5) * (TEXTURE_CARD_HEIGHT + 2),
         TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, tarot->draw.angle);
+    if (tarot->edition == CARD_EDITION_NEGATIVE) game_draw_negative_end();
 
     if (tarot->draw.white_factor > 0.0f)
     {
         graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
         uint32_t color = 0xFFFFFF | ((uint32_t)(255.0f * (tarot->draw.white_factor > 1.0f ? 1.0f : tarot->draw.white_factor))<<24);
+        graphics_draw_quad(x, y, CARD_WIDTH, CARD_HEIGHT, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].x, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, color);
+    }
+}
+
+void game_draw_spectral(struct Spectral *spectral)
+{
+    struct SpectralType *spectral_type = &g_spectral_types[spectral->type];
+    int tex_x = spectral_type->u / 7;
+    int tex_y = spectral_type->v / 5;
+    int u = 1 + (spectral_type->u - tex_x * 7) * (TEXTURE_CARD_WIDTH + 2);
+    int v = 1 + (spectral_type->v - tex_y * 5) * (TEXTURE_CARD_HEIGHT + 2);
+
+    float x, y;
+    game_draw_get_oscillating_position(&(spectral->draw), &x, &y);
+
+    graphics_set_texture(tex_tarots[tex_x][tex_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    game_draw_sprite_shadow(x, y, CARD_WIDTH, CARD_HEIGHT, u, v, spectral->draw.angle);
+    if (spectral->edition == CARD_EDITION_NEGATIVE) game_draw_negative_begin();
+    graphics_draw_rotated_quad(x, y, CARD_WIDTH, CARD_HEIGHT, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, spectral->draw.angle);
+    if (spectral->edition == CARD_EDITION_NEGATIVE) game_draw_negative_end();
+
+    if (spectral->draw.white_factor > 0.0f)
+    {
+        graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
+        uint32_t color = 0xFFFFFF | ((uint32_t)(255.0f * (spectral->draw.white_factor > 1.0f ? 1.0f : spectral->draw.white_factor))<<24);
         graphics_draw_quad(x, y, CARD_WIDTH, CARD_HEIGHT, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].x, g_enhancement_tex_coords[CARD_ENHANCEMENT_NONE].y, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, color);
     }
 }
@@ -682,11 +939,14 @@ void game_draw_planet(struct Planet *planet)
     game_draw_get_oscillating_position(&(planet->draw), &x, &y);
 
     graphics_set_texture(tex_tarots[tex_planet_x][tex_planet_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    game_draw_sprite_shadow(x, y, CARD_WIDTH, CARD_HEIGHT, 1 + (planet_type->u - tex_planet_x * 7) * (TEXTURE_CARD_WIDTH + 2), 1 + (planet_type->v - tex_planet_y * 5) * (TEXTURE_CARD_HEIGHT + 2), planet->draw.angle);
+    if (planet->edition == CARD_EDITION_NEGATIVE) game_draw_negative_begin();
     graphics_draw_rotated_quad(
         x, y, CARD_WIDTH, CARD_HEIGHT,
         1 + (planet_type->u - tex_planet_x * 7) * (TEXTURE_CARD_WIDTH + 2),
         1 + (planet_type->v - tex_planet_y * 5) * (TEXTURE_CARD_HEIGHT + 2),
         TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, planet->draw.angle);
+    if (planet->edition == CARD_EDITION_NEGATIVE) game_draw_negative_end();
 
     if (planet->draw.white_factor > 0.0f)
     {
@@ -706,12 +966,16 @@ void game_draw_booster(struct BoosterPack *booster)
     game_draw_get_oscillating_position(&(booster->draw), &x, &y);
 
     graphics_set_texture(tex_boosters[tex_booster_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    game_draw_sprite_shadow(x, y, BOOSTER_WIDTH, BOOSTER_HEIGHT, 1 + (booster_type->u) * (TEXTURE_CARD_WIDTH + 2),
+        1 + (booster_type->v - tex_booster_y * 5) * (TEXTURE_CARD_HEIGHT + 2), booster->draw.angle);
     graphics_draw_rotated_quad(
         x, y, BOOSTER_WIDTH, BOOSTER_HEIGHT,
         1 + (booster_type->u) * (TEXTURE_CARD_WIDTH + 2),
         1 + (booster_type->v - tex_booster_y * 5) * (TEXTURE_CARD_HEIGHT + 2),
         TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, booster->draw.angle);
-    game_draw_price_tag(&(booster->draw), game_util_get_booster_price(booster));
+    struct DrawObject price_draw = booster->draw;
+    price_draw.x += (BOOSTER_WIDTH - CARD_WIDTH) / 2.0f;
+    game_draw_price_tag(&price_draw, game_util_get_booster_price(booster));
 }
 
 void game_draw_shop_singles()
@@ -751,39 +1015,106 @@ void game_draw_shop_boosters()
     }
 }
 
+#define DRAW_SHOP_VOUCHER_X  110.0f
+#define DRAW_SHOP_VOUCHER_W  108.0f
+#define DRAW_SHOP_VOUCHER_Y  184.0f
+
+// The voucher logic never places its draw objects: the slot position is derived here from the
+// slot index (shop.vouchers[i].draw keeps only its oscillation phase).
+static struct DrawObject game_get_shop_voucher_draw(int slot)
+{
+    struct DrawObject draw = g_game_state.shop.vouchers[slot].draw;
+    draw.x = game_util_get_item_position(slot, g_game_state.shop.total_vouchers, DRAW_SHOP_VOUCHER_X, DRAW_SHOP_VOUCHER_W, CARD_WIDTH);
+    draw.y = DRAW_SHOP_VOUCHER_Y;
+    return draw;
+}
+
+static void game_draw_voucher(int type, struct DrawObject *draw)
+{
+    float x, y;
+    int u, v;
+    game_draw_get_oscillating_position(draw, &x, &y);
+    game_bind_voucher(type, &u, &v);
+    game_draw_sprite_shadow(x, y, CARD_WIDTH, CARD_HEIGHT, u, v, draw->angle);
+    graphics_draw_rotated_quad(x, y, CARD_WIDTH, CARD_HEIGHT, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE, draw->angle);
+}
+
+static void game_draw_voucher_hint(int type, struct DrawObject *draw)
+{
+    const struct VoucherDef *def = &g_voucher_defs[type];
+    const char *lines[HINT_VOUCHER_LENGTH];
+    int line_count = 0;
+    for (int i = 0; i < HINT_VOUCHER_LENGTH && def->hint_lines[i] != NULL; i++) lines[line_count++] = def->hint_lines[i];
+
+    float height = game_hint_height(line_count, -1, -1);
+    game_draw_hint(draw, draw->y - height - 18.0f, def->name, lines, line_count, NULL, -1, -1);
+}
+
+// Shop voucher area left of the boosters (G.shop_vouchers in a black box with "ANTE n VOUCHER").
+static void game_draw_shop_vouchers(float area_x, float area_y)
+{
+    char str[24];
+    draw_ui_rect(area_x, area_y, 112.0f, 84.0f, 4.0f, UI_BLACK);
+    sprintf(str, "ANTE %d VOUCHER", g_game_state.ante);
+    graphics_draw_text_center(font_small, str, area_x + 56.0f, area_y + 78.0f, 1.0f, UI_JOKER_GREY);
+
+    for (int i = 0; i < g_game_state.shop.total_vouchers; i++)
+    {
+        if (!g_game_state.shop.vouchers[i].available) continue;
+        if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_VOUCHERS && i == g_game_state.highlighted_item) continue;
+        struct DrawObject draw = game_get_shop_voucher_draw(i);
+        game_draw_voucher(g_game_state.shop.vouchers[i].type, &draw);
+        game_draw_price_tag(&draw, game_util_get_voucher_buy_price());
+    }
+}
+
+static void game_draw_shop_selected_voucher()
+{
+    if (g_game_state.input_focused_zone != INPUT_FOCUSED_ZONE_SHOP_VOUCHERS) return;
+    int slot = g_game_state.highlighted_item;
+    if (slot < 0 || slot >= g_game_state.shop.total_vouchers || !g_game_state.shop.vouchers[slot].available) return;
+
+    struct DrawObject draw = game_get_shop_voucher_draw(slot);
+    int type = g_game_state.shop.vouchers[slot].type;
+    game_draw_card_frame(&draw);
+    game_draw_voucher(type, &draw);
+    game_draw_price_tag(&draw, game_util_get_voucher_buy_price());
+    game_draw_item_button(&draw, GAMEPAD_UI_RIGHT_TRIGGER, "Redeem", NULL, COLOR_RED_BUTTON, false);
+    game_draw_voucher_hint(type, &draw);
+}
+
 void game_draw_shop_selected_single()
 {
     if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_SINGLES)
     {
         struct DrawObject *draw = NULL;
-        switch (g_game_state.shop.items[g_game_state.highlighted_item].type)
+        int type = g_game_state.shop.items[g_game_state.highlighted_item].type;
+        switch (type)
         {
-            case ITEM_TYPE_JOKER:
-                game_draw_joker_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.joker));
-                draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.joker.draw;
-                break;
-            case ITEM_TYPE_CARD:
-                game_draw_card_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.card));
-                draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.card.draw;
-                break;
-            case ITEM_TYPE_PLANET:
-                game_draw_planet_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.planet));
-                draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.planet.draw;
-                break;
-            case ITEM_TYPE_TAROT:
-                game_draw_tarot_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.tarot));
-                draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.tarot.draw;
-                break;
-            default:
-                break;
+            case ITEM_TYPE_JOKER:  draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.joker.draw;  break;
+            case ITEM_TYPE_CARD:   draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.card.draw;   break;
+            case ITEM_TYPE_PLANET: draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.planet.draw; break;
+            case ITEM_TYPE_TAROT:  draw = &g_game_state.shop.items[g_game_state.highlighted_item].info.tarot.draw;  break;
+            default: break;
         }
 
-        game_draw_card_frame(draw);
-        game_draw_item_button(draw, GAMEPAD_UI_RIGHT_TRIGGER, "Buy", NULL, COLOR_RED_BUTTON, false);
-        if (g_game_state.shop.items[g_game_state.highlighted_item].type == ITEM_TYPE_PLANET ||
-            g_game_state.shop.items[g_game_state.highlighted_item].type == ITEM_TYPE_TAROT)
+        if (draw != NULL)
         {
-            game_draw_item_button(draw, GAMEPAD_UI_LEFT_TRIGGER, "Buy", "&Use", COLOR_GREEN_BUTTON, true);
+            game_draw_card_frame(draw);
+            game_draw_item_button(draw, GAMEPAD_UI_RIGHT_TRIGGER, "Buy", NULL, COLOR_RED_BUTTON, false);
+            if (type == ITEM_TYPE_PLANET || type == ITEM_TYPE_TAROT)
+            {
+                game_draw_item_button(draw, GAMEPAD_UI_LEFT_TRIGGER, "Buy", "&Use", COLOR_GREEN_BUTTON, true);
+            }
+        }
+
+        switch (type)
+        {
+            case ITEM_TYPE_JOKER:  game_draw_joker_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.joker));   break;
+            case ITEM_TYPE_CARD:   game_draw_card_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.card));     break;
+            case ITEM_TYPE_PLANET: game_draw_planet_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.planet)); break;
+            case ITEM_TYPE_TAROT:  game_draw_tarot_hint(&(g_game_state.shop.items[g_game_state.highlighted_item].info.tarot));   break;
+            default: break;
         }
     }
 }
@@ -793,27 +1124,30 @@ void game_draw_shop_selected_booster()
     if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_BOOSTERS)
     {
         struct DrawObject *draw = &(g_game_state.shop.boosters[g_game_state.highlighted_item].booster.draw);
+        struct DrawObject btn_draw = *draw;
+        btn_draw.x += (BOOSTER_WIDTH - CARD_WIDTH);
 
         game_draw_booster_frame(draw);
-        game_draw_item_button(draw, GAMEPAD_UI_RIGHT_TRIGGER, "Open", NULL, COLOR_GREEN_BUTTON, false);
+        game_draw_item_button(&btn_draw, GAMEPAD_UI_RIGHT_TRIGGER, "Open", NULL, COLOR_GREEN_BUTTON, false);
         game_draw_booster_hint(&(g_game_state.shop.boosters[g_game_state.highlighted_item].booster));
     }
 }
 
 void game_draw_consumables()
 {
-    graphics_draw_solid_quad(DRAW_CONSUMABLES_X, DRAW_CONSUMABLES_y, DRAW_CONSUMABLES_WIDTH, CARD_HEIGHT, COLOR_SHADOW);
+    draw_ui_rect(DRAW_CONSUMABLES_X - 2.0f, DRAW_CONSUMABLES_y - 2.0f, DRAW_CONSUMABLES_WIDTH + 4.0f, CARD_HEIGHT + 4.0f, 4.0f, AREA_COLOR);
 
     for (int i = 0; i < g_game_state.consumables.item_count; i++)
     {
         if (i == g_game_state.highlighted_item && g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_CONSUMABLES) continue;
         if (g_game_state.consumables.items[i].type == ITEM_TYPE_PLANET) game_draw_planet(&(g_game_state.consumables.items[i].planet));
         if (g_game_state.consumables.items[i].type == ITEM_TYPE_TAROT) game_draw_tarot(&(g_game_state.consumables.items[i].tarot));
+        if (g_game_state.consumables.items[i].type == ITEM_TYPE_SPECTRAL) game_draw_spectral(&(g_game_state.consumables.items[i].spectral));
     }
 
     char str[24];
     sprintf(str, "%d/%d", g_game_state.consumables.item_count, g_game_state.consumable_slots);
-    graphics_draw_text(font_small, str, DRAW_CONSUMABLES_X + 2.0f, DRAW_CONSUMABLES_y + CARD_HEIGHT + 1.0f, 1.0f, COLOR_WHITE);
+    graphics_draw_text(font_small, str, DRAW_CONSUMABLES_X + DRAW_CONSUMABLES_WIDTH - graphics_get_text_width(font_small, str), DRAW_CONSUMABLES_y + CARD_HEIGHT + 2.0f, 1.0f, COLOR_WHITE);
 
     if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_CONSUMABLES)
     {
@@ -823,8 +1157,8 @@ void game_draw_consumables()
             game_draw_card_frame(&selected_planet->draw);
             game_draw_planet(selected_planet);
             sprintf(str, "$%d", game_util_get_planet_sell_price(selected_planet));
-            game_draw_item_button(&selected_planet->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, COLOR_GREEN_BUTTON, true);
-            game_draw_item_button(&selected_planet->draw, GAMEPAD_UI_RIGHT_TRIGGER, "Use", NULL, COLOR_RED_BUTTON, false);
+            game_draw_item_button(&selected_planet->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, UI_GREEN, true);
+            game_draw_item_button(&selected_planet->draw, GAMEPAD_UI_RIGHT_TRIGGER, "Use", NULL, UI_RED, false);
             game_draw_planet_hint(selected_planet);
         }
         else if (g_game_state.consumables.items[g_game_state.highlighted_item].type == ITEM_TYPE_TAROT)
@@ -833,16 +1167,26 @@ void game_draw_consumables()
             game_draw_card_frame(&selected_tarot->draw);
             game_draw_tarot(selected_tarot);
             sprintf(str, "$%d", game_util_get_tarot_sell_price(selected_tarot));
-            game_draw_item_button(&selected_tarot->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, COLOR_GREEN_BUTTON, true);
-            game_draw_item_button(&selected_tarot->draw, GAMEPAD_UI_RIGHT_TRIGGER, "Use", NULL, COLOR_RED_BUTTON, false);
+            game_draw_item_button(&selected_tarot->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, UI_GREEN, true);
+            game_draw_item_button(&selected_tarot->draw, GAMEPAD_UI_RIGHT_TRIGGER, "Use", NULL, UI_RED, false);
             game_draw_tarot_hint(selected_tarot);
+        }
+        else if (g_game_state.consumables.items[g_game_state.highlighted_item].type == ITEM_TYPE_SPECTRAL)
+        {
+            struct Spectral *selected_spectral = &(g_game_state.consumables.items[g_game_state.highlighted_item].spectral);
+            game_draw_card_frame(&selected_spectral->draw);
+            game_draw_spectral(selected_spectral);
+            sprintf(str, "$%d", game_util_get_spectral_sell_price(selected_spectral));
+            game_draw_item_button(&selected_spectral->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, UI_GREEN, true);
+            game_draw_item_button(&selected_spectral->draw, GAMEPAD_UI_RIGHT_TRIGGER, "Use", NULL, UI_RED, false);
+            game_draw_spectral_hint(selected_spectral);
         }
     }
 }
 
 void game_draw_top_jokers()
 {
-    graphics_draw_solid_quad(DRAW_JOKERS_X, DRAW_JOKERS_Y, DRAW_JOKERS_WIDTH, CARD_HEIGHT, COLOR_SHADOW);
+    draw_ui_rect(DRAW_JOKERS_X - 2.0f, DRAW_JOKERS_Y - 2.0f, DRAW_JOKERS_WIDTH + 4.0f, CARD_HEIGHT + 4.0f, 4.0f, AREA_COLOR);
 
     for (int i = 0; i < g_game_state.jokers.joker_count; i++)
     {
@@ -852,23 +1196,23 @@ void game_draw_top_jokers()
 
     char str[24];
     sprintf(str, "%d/%d", g_game_state.jokers.joker_count, g_game_state.joker_slots + g_game_state.jokers.negative_count);
-    graphics_draw_text(font_small, str, DRAW_JOKERS_X + 2.0f, DRAW_JOKERS_Y + CARD_HEIGHT + 1.0f, 1.0f, COLOR_WHITE);
+    graphics_draw_text(font_small, str, DRAW_JOKERS_X, DRAW_JOKERS_Y + CARD_HEIGHT + 2.0f, 1.0f, COLOR_WHITE);
 
     if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_JOKERS)
     {
         struct Joker *selected_joker = &g_game_state.jokers.jokers[g_game_state.highlighted_item];
         game_draw_card_frame(&selected_joker->draw);
         game_draw_joker(selected_joker);
-        sprintf(str, "$%d", game_util_get_joker_sell_price(selected_joker));
-        game_draw_item_button(&selected_joker->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, COLOR_GREEN_BUTTON, true);
+        if (selected_joker->face_down) strcpy(str, "$?");
+        else sprintf(str, "$%d", game_util_get_joker_sell_price(selected_joker));
+        game_draw_item_button(&selected_joker->draw, GAMEPAD_UI_LEFT_TRIGGER, "Sell", str, UI_GREEN, true);
         game_draw_joker_hint(&(g_game_state.jokers.jokers[g_game_state.highlighted_item]));
     }
 }
 
 void game_draw_ingame_hand()
 {
-    graphics_set_no_texture();
-    graphics_draw_quad(DRAW_HAND_X+CARD_WIDTH/2, game_get_hand_y(), DRAW_HAND_WIDTH-CARD_WIDTH, CARD_HEIGHT, 0, 0, 0, 0, COLOR_SHADOW);
+    draw_ui_rect(DRAW_HAND_X + CARD_WIDTH / 2, game_get_hand_y() - 2.0f, DRAW_HAND_WIDTH - CARD_WIDTH, CARD_HEIGHT + 4.0f, 4.0f, AREA_COLOR);
 
     for (int i = 0; i < g_game_state.hand.card_count; i++)
     {
@@ -888,71 +1232,43 @@ void game_draw_ingame_hand()
         game_draw_card(g_game_state.played_hand.cards[i], NULL);
     }
 
-    // Draw card count
     char str[24];
     sprintf(str, "%d/%d", g_game_state.hand.card_count, game_util_get_hand_size());
-    graphics_draw_text(font_small, str, DRAW_HAND_X + 2.0f, game_get_hand_y() + CARD_HEIGHT + 1.0f, 1.0f, COLOR_WHITE);
+    graphics_draw_text(font_small, str, DRAW_HAND_X + CARD_WIDTH / 2.0f, MIN(game_get_hand_y() + CARD_HEIGHT + 6.0f, SCREEN_HEIGHT - 12.0f), 1.0f, COLOR_WHITE);
 
-    // Draw other buttons
     if (game_get_hand_y() == DRAW_HAND_Y)
     {
-        graphics_set_no_texture();
-        float x = DRAW_HAND_X + (DRAW_HAND_WIDTH / 2.0f) - 40.0f;
-        float y = DRAW_HAND_Y + CARD_HEIGHT;
-        graphics_draw_quad(x, y, 80.0f, 30.0f, 0, 0, 0, 0, COLOR_DARK_GREY);
-        graphics_draw_text_center(font_small, "Sort Hand", x + 40.0f, y + 7.0f, 1.0f, COLOR_WHITE);
-        graphics_set_no_texture();
-        if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SORT_HAND_RANK)
-        {
-            graphics_draw_quad(x + 1.0f, y + 13.0f, 37.0f, 16.0f, 0, 0, 0, 0, COLOR_WHITE);
-        }
-        graphics_draw_quad(x + 3.0f, y + 14.0f, 34.0f, 14.0f, 0, 0, 0, 0, 0xFF0097FC);
-        graphics_draw_text_center(font_small, "Rank", x + 20.0f, y + 20.0f, 1.0f, COLOR_WHITE);
-        graphics_set_no_texture();
-        if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SORT_HAND_SUIT)
-        {
-            graphics_draw_quad(x + 41.0f, y + 13.0f, 37.0f, 16.0f, 0, 0, 0, 0, COLOR_WHITE);
-        }
-        graphics_draw_quad(x + 43.0f, y + 14.0f, 34.0f, 14.0f, 0, 0, 0, 0, 0xFF0097FC);
-        graphics_draw_text_center(font_small, "Suit", x + 62.0f, y + 20.0f, 1.0f, COLOR_WHITE);
+        float center = DRAW_HAND_X + (DRAW_HAND_WIDTH / 2.0f);
+        float y = DRAW_HAND_Y + CARD_HEIGHT + 4.0f;
 
-        // Play Hand
-        x = DRAW_HAND_X + (DRAW_HAND_WIDTH / 2.0f) - 120.0f;
-        y = DRAW_HAND_Y + CARD_HEIGHT + 2.0f;
-        graphics_set_no_texture();
-        if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_HAND_PLAY)
-        {
-            graphics_draw_quad(x - 2.0f, y - 2.0f, 82.0f, 30.0f, 0, 0, 0, 0, COLOR_WHITE);
-        }
-        graphics_draw_quad(x, y, 78.0f, 26.0f, 0, 0, 0, 0, COLOR_LIGHT_BLUE);
-        graphics_draw_text_center(font_small, "Play Hand", x + 48.0f, y + 12.0f, 1.0f, COLOR_WHITE);
+        // Play Hand (blue) | Sort Hand box with Rank/Suit (orange) | Discard (red), like the real hand buttons
+        float x = center - 126.0f;
+        draw_ui_button(x, y, 82.0f, 24.0f, UI_BLUE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_HAND_PLAY);
+        graphics_draw_text_center(font_big, "Play Hand", x + 50.0f, y + 12.0f, 1.0f, COLOR_WHITE);
         graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
         graphics_draw_quad(x + 2.0f, y + 4.0f, 16.0f, 16.0f,
-            g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].x,
-            g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].y,
-            32, 32, COLOR_WHITE);
+            g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].x, g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].y, 32, 32, COLOR_WHITE);
 
-        // Discard
-        x = DRAW_HAND_X + (DRAW_HAND_WIDTH / 2.0f) + 42.0f;
-        graphics_set_no_texture();
-        if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_HAND_DISCARD)
-        {
-            graphics_draw_quad(x - 2.0f, y - 2.0f, 82.0f, 30.0f, 0, 0, 0, 0, COLOR_WHITE);
-        }
-        graphics_draw_quad(x, y, 78.0f, 26.0f, 0, 0, 0, 0, COLOR_LIGHT_RED);
-        graphics_draw_text_center(font_small, "Discard", x + 30.0f, y + 12.0f, 1.0f, COLOR_WHITE);
+        x = center - 41.0f;
+        draw_ui_box(x, y - 2.0f, 82.0f, 31.0f, UI_BLACK);
+        graphics_draw_text_center(font_small, "Sort Hand", center, y + 4.5f, 1.0f, COLOR_WHITE);
+        draw_ui_button(x + 3.0f, y + 12.0f, 36.0f, 14.0f, UI_ORANGE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SORT_HAND_RANK);
+        graphics_draw_text_center(font_big, "Rank", x + 21.0f, y + 19.0f, 1.0f, COLOR_WHITE);
+        draw_ui_button(x + 43.0f, y + 12.0f, 36.0f, 14.0f, UI_ORANGE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SORT_HAND_SUIT);
+        graphics_draw_text_center(font_big, "Suit", x + 61.0f, y + 19.0f, 1.0f, COLOR_WHITE);
+
+        x = center + 44.0f;
+        draw_ui_button(x, y, 80.0f, 24.0f, UI_RED, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_HAND_DISCARD);
+        graphics_draw_text_center(font_big, "Discard", x + 31.0f, y + 12.0f, 1.0f, COLOR_WHITE);
         graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
-        graphics_draw_quad(x + 60.0f, y + 4.0f, 16.0f, 16.0f,
-            g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].x,
-            g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].y,
-            32, 32, COLOR_WHITE);
+        graphics_draw_quad(x + 61.0f, y + 4.0f, 16.0f, 16.0f,
+            g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].x, g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].y, 32, 32, COLOR_WHITE);
     }
 }
 
 void game_draw_booster_hand()
 {
-    graphics_set_no_texture();
-    graphics_draw_quad(DRAW_HAND_X, DRAW_HAND_Y_IN_BOOSTER, DRAW_HAND_WIDTH, CARD_HEIGHT, 0, 0, 0, 0, COLOR_SHADOW);
+    draw_ui_rect(DRAW_HAND_X - 2.0f, DRAW_HAND_Y_IN_BOOSTER - 2.0f, DRAW_HAND_WIDTH + 4.0f, CARD_HEIGHT + 4.0f, 4.0f, AREA_COLOR);
 
     for (int i = 0; i < g_game_state.hand.card_count; i++)
     {
@@ -983,65 +1299,245 @@ void game_draw_deck()
         game_draw_card_frame(&(draw));
     }
 
-    // Draw deck
-    graphics_set_texture(tex_enhancers, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_quad(DRAW_DECK_X, DRAW_DECK_Y, CARD_WIDTH, CARD_HEIGHT, 0, 0, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE);
-    // Deck size
+    // A short stack of backs gives the deck its thickness
+    int u, v;
+    game_bind_deck_back(&u, &v);
+    game_draw_sprite_shadow(DRAW_DECK_X, DRAW_DECK_Y, CARD_WIDTH, CARD_HEIGHT, u, v, 0.0f);
+    for (int i = 2; i >= 0; i--)
+    {
+        graphics_draw_quad(DRAW_DECK_X - i, DRAW_DECK_Y - i, CARD_WIDTH, CARD_HEIGHT, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, i == 0 ? COLOR_WHITE : 0xFFA0A0A0);
+    }
     sprintf(str, "%d/%d", g_game_state.current_deck.card_count, g_game_state.full_deck.card_count);
-    graphics_draw_text_center(font_small, str, DRAW_DECK_X + (CARD_WIDTH / 2.0f), DRAW_DECK_Y + CARD_HEIGHT + 8.0f, 1.0f, COLOR_WHITE);
+    graphics_draw_text_center(font_small, str, DRAW_DECK_X + (CARD_WIDTH / 2.0f), DRAW_DECK_Y + CARD_HEIGHT + 9.0f, 1.0f, COLOR_WHITE);
 }
 
-#define DRAW_LEFT_INFO_WIDTH 96
+// Blind:set_text: both description lines joined, The Ox's #1# replaced by its poker hand.
+static void game_get_blind_description(const struct BlindType *blind, char *out, size_t size)
+{
+    const char *first = blind->description[0] ? blind->description[0] : "";
+    const char *second = blind->description[1] ? blind->description[1] : "";
+    const char *sep = (first[0] && second[0]) ? " " : "";
+    const char *var = strstr(first, "#1#");
+    if (var != NULL)
+    {
+        snprintf(out, size, "%.*s%s%s%s%s", (int)(var - first), first,
+            g_poker_hand_names[g_game_state.blind_state.ox_most_played_hand], var + 3, sep, second);
+    }
+    else
+    {
+        snprintf(out, size, "%s%s%s", first, sep, second);
+    }
+}
+
+// A tag's hint lines as one plain string for the word wrap: colour codes (#x) dropped, Orbital
+// Tag naming its pre-rolled poker hand like tag.lua's loc_vars.
+static void game_get_tag_description(const struct ActiveTag *tag, char *out, size_t size)
+{
+    const struct TagDef *def = &g_tag_defs[tag->type];
+    size_t n = 0;
+    for (int i = 0; i < HINT_TAG_LENGTH && def->hint_lines[i] != NULL; i++)
+    {
+        for (const char *p = def->hint_lines[i]; *p && n + 2 < size; p++)
+        {
+            if (*p == '#' && p[1]) { p++; continue; }
+            out[n++] = *p;
+        }
+        if (n + 2 < size) out[n++] = ' ';
+    }
+    out[n > 0 ? n - 1 : 0] = '\0';
+    if (tag->type == TAG_ORBITAL && n < size)
+    {
+        snprintf(out + strlen(out), size - strlen(out), " (%s)", g_poker_hand_names[tag->orbital_hand]);
+    }
+}
+
+// Greedy word wrap of `text` into centred lines no wider than max_w (the text is restored
+// afterwards). Returns the line count; draw = false only measures.
+static int game_draw_wrapped_text_center(char *text, float cx, float y, float max_w, float line_h, uint32_t color, bool draw)
+{
+    int lines = 1;
+    char *start = text, *brk = NULL;
+    for (char *p = text; ; p++)
+    {
+        if (*p != ' ' && *p != '\0') continue;
+        char c = *p;
+        *p = '\0';
+        bool fits = graphics_get_text_width(font_small, start) <= max_w;
+        *p = c;
+        if (!fits && brk != NULL)
+        {
+            *brk = '\0';
+            if (draw) graphics_draw_text_center(font_small, start, cx, y, 1.0f, color);
+            *brk = ' ';
+            y += line_h;
+            lines++;
+            start = brk + 1;
+        }
+        if (c == '\0') break;
+        brk = p;
+    }
+    if (draw) graphics_draw_text_center(font_small, start, cx, y, 1.0f, color);
+    return lines;
+}
+
+#define DRAW_TAGS_X         458.0f
+#define DRAW_TAGS_Y         92.0f
+#define DRAW_TAGS_HEIGHT    94.0f
+#define DRAW_TAG_SIZE       18.0f
+
+// The boss effect stays on screen while the hand is picked (the real HUD's blind description).
+// Blind:disable blanks the text; here it is greyed and struck through so the player sees why.
+static void game_draw_boss_banner()
+{
+    struct BlindType *blind = &g_game_state.current_blinds[g_game_state.blind];
+    if (!blind->boss) return;
+
+    static int cached_blind = -1;
+    static int cached_ox_hand = -1;
+    static char text[96];
+    static float tw = 0.0f;
+    if (cached_blind != blind->type || cached_ox_hand != g_game_state.blind_state.ox_most_played_hand)
+    {
+        game_get_blind_description(blind, text, sizeof(text));
+        tw = graphics_get_text_width(font_small, text);
+        cached_blind = blind->type;
+        cached_ox_hand = g_game_state.blind_state.ox_most_played_hand;
+    }
+    bool disabled = g_game_state.blind_state.disabled;
+    uint32_t text_col = disabled ? UI_JOKER_GREY : COLOR_WHITE;
+    float box_w = tw + 12.0f;
+    float right_limit = DRAW_TAGS_X;
+    float box_x = CLAMP(DRAW_HAND_X + DRAW_HAND_WIDTH / 2.0f - box_w / 2.0f, DRAW_LEFT_INFO_WIDTH + 4.0f, right_limit - box_w - 4.0f);
+    float cx = box_x + box_w / 2.0f;
+    const float y = 90.0f;
+
+    draw_ui_box(box_x, y, box_w, 16.0f, UI_BLACK);
+    graphics_draw_text_center(font_small, text, cx, y + 8.0f, 1.0f, text_col);
+    if (disabled) graphics_draw_solid_quad(cx - tw / 2.0f - 2.0f, y + 8.0f, tw + 4.0f, 1.0f, text_col);
+}
+
+// Blind:change_colour (blind.lua): DYN_UI.MAIN/DARK follow the blind; BOSS_MAIN/BOSS_DARK
+// (the HUD boxes) are only tinted by boss blinds. The shop trims the HUD red.
+static void game_draw_hud_colours(uint32_t *main_col, uint32_t *dark_col, uint32_t *box_col, uint32_t *box_dark_col)
+{
+    struct BlindType *blind = &g_game_state.current_blinds[g_game_state.blind];
+    bool shop = g_game_state.stage == GAME_STAGE_SHOP;
+    uint32_t col = shop ? ui_mix(UI_RED, UI_BLACK, 0.9f) : blind->color;
+    *main_col = col;
+    *dark_col = ui_mix(col, UI_BLACK, 0.4f);
+    if (blind->boss && !shop)
+    {
+        *box_col = col;
+        *box_dark_col = ui_mix(col, UI_BLACK, 0.2f);
+    }
+    else
+    {
+        *box_col = ui_darken(UI_BLACK, 0.05f);
+        *box_dark_col = ui_lighten(UI_BLACK, 0.07f);
+    }
+}
+
+#define HUD_ROW_HEIGHT      15.0f
+#define HUD_VALUE_WIDTH     28.0f
+
+// HUD counter row (Hands, Discards, Ante, Round): label on the left, value in a darker inset
+// on the right. The real HUD pairs them side by side; at 1x "Discards" alone fills half the
+// panel, so they stack.
+static void game_draw_hud_counter(float x, float y, float w, const char *label, const char *value, uint32_t value_color, uint32_t box_col, uint32_t box_dark_col)
+{
+    draw_ui_box(x, y, w, HUD_ROW_HEIGHT, box_col);
+    graphics_draw_text(font_small, label, x + 4.0f, y + 2.0f, 1.0f, COLOR_WHITE);
+    draw_ui_rect(x + w - HUD_VALUE_WIDTH - 2.0f, y + 1.0f, HUD_VALUE_WIDTH, HUD_ROW_HEIGHT - 2.0f, 3.0f, box_dark_col);
+    graphics_draw_text_center(font_big, value, x + w - 2.0f - HUD_VALUE_WIDTH / 2.0f, y + HUD_ROW_HEIGHT / 2.0f, 1.0f, value_color);
+}
+
+static void game_draw_blind_chip(struct BlindType *blind_type, float x, float y, float size)
+{
+    int tex_x = blind_type->u / 15;
+    int tex_y = blind_type->v / 15;
+    graphics_set_texture(tex_blind_chips[tex_x][tex_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_quad(x, y, size, size,
+        1 + (blind_type->u - tex_x * 15) * (BLIND_CHIP_WIDTH + 2),
+        1 + (blind_type->v - tex_y * 15) * (BLIND_CHIP_HEIGHT + 2),
+        BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT, COLOR_WHITE);
+}
+
+// G.HUD_tags: every owned tag is its own sprite (a Double Tag gained twice shows as two), stacked
+// in a column on the free strip right of the play area, newest at the bottom. The stack keeps a
+// 1px gap up to 5 tags, then overlaps evenly so it never leaves the strip (32 tags max).
+static void game_draw_active_tags()
+{
+    int count = g_game_state.active_tag_count;
+    if (count <= 0) return;
+    float step = count > 1 ? MIN(DRAW_TAG_SIZE + 1.0f, (DRAW_TAGS_HEIGHT - DRAW_TAG_SIZE) / (count - 1)) : 0.0f;
+    for (int i = 0; i < count; i++)
+    {
+        game_draw_tag_icon(g_game_state.active_tags[i].type, DRAW_TAGS_X, DRAW_TAGS_Y + step * i, DRAW_TAG_SIZE, COLOR_WHITE);
+    }
+}
+
+// Compact HUD label for poker hands wider than the 92px left panel.
+static const char *game_hud_poker_hand_name(int hand)
+{
+    if (hand == GAME_POKER_HAND_THREE_OF_A_KIND) return "3 of a Kind";
+    if (hand == GAME_POKER_HAND_FOUR_OF_A_KIND) return "4 of a Kind";
+    return g_poker_hand_names[hand];
+}
 
 void game_draw_left_info()
 {
     static int shop_anim = 0;
     char str[24];
+    uint32_t main_col, dark_col, box_col, box_dark_col;
+    game_draw_hud_colours(&main_col, &dark_col, &box_col, &box_dark_col);
 
-    graphics_set_no_texture();
-    graphics_draw_quad(2, 0, DRAW_LEFT_INFO_WIDTH, SCREEN_HEIGHT, 0, 0, 0, 0, COLOR_DARK_GREY);
+    const float left = 4.0f;
+    const float width = DRAW_LEFT_INFO_WIDTH - 6.0f;
+    const float center = left + width / 2.0f;
 
-    int y = 10.0f;
+    draw_ui_rect(1.0f, 2.0f, DRAW_LEFT_INFO_WIDTH, SCREEN_HEIGHT - 4.0f, 5.0f, main_col);
+    draw_ui_rect(3.0f, 4.0f, DRAW_LEFT_INFO_WIDTH - 4.0f, SCREEN_HEIGHT - 8.0f, 4.0f, box_dark_col);
+
+    float y = 5.0f;
 
     switch (g_game_state.stage)
     {
         case GAME_STAGE_BLINDS:
         {
-            graphics_draw_text(font_big, "Choose your", 6, y, 1.0f, COLOR_WHITE);
-            y += 16;
-            graphics_draw_text(font_big, "next Blind", 6, y, 1.0f, COLOR_WHITE);
-            y += 44;
+            bool reroll_owned = voucher_is_owned(&g_game_state, VOUCHER_DIRECTORS_CUT) || voucher_is_owned(&g_game_state, VOUCHER_RETCON);
+            float text_y = reroll_owned ? y + 7.0f : y + 18.0f;
+            graphics_draw_text_center(font_big, "Choose your", center, text_y, 1.0f, COLOR_WHITE);
+            graphics_draw_text_center(font_big, "next Blind", center, text_y + 14.0f, 1.0f, COLOR_WHITE);
+            if (reroll_owned)
+            {
+                // create_UIBox_blind_select: "Reroll Boss / $10" under the prompt, greyed when unaffordable or used
+                bool enabled = voucher_can_reroll_boss(&g_game_state, game_util_has_joker_type(JOKER_TYPE_CREDIT_CARD));
+                float by = y + 31.0f;
+                draw_ui_button(left + 2.0f, by, width - 4.0f, 27.0f, enabled ? UI_RED : UI_GREY, false);
+                graphics_draw_text_center(font_small, "Reroll Boss", center, by + 7.0f, 1.0f, COLOR_WHITE);
+                sprintf(str, "$%d", VOUCHER_BOSS_REROLL_COST);
+                static float cost_w = -1.0f;
+                if (cost_w < 0.0f) cost_w = graphics_get_text_width(font_small, str);
+                float group_x = center - (14.0f + cost_w) / 2.0f;
+                graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
+                graphics_draw_quad(group_x, by + 13.0f, 12.0f, 12.0f,
+                    g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].x, g_gamepad_ui_text_coords[GAMEPAD_UI_SQUARE].y, 32, 32, COLOR_WHITE);
+                graphics_draw_text_center(font_small, str, group_x + 14.0f + cost_w / 2.0f, by + 19.5f, 1.0f, COLOR_WHITE);
+            }
             break;
         }
         case GAME_STAGE_INGAME:
         {
-            if (g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_WON) {
-                y += 60;
-                break;
-            }
-
-            sprintf(str, game_util_get_blind_name(g_game_state.blind));
-            graphics_draw_text(font_big, str, 6, y, 1.0f, COLOR_WHITE);
-            y += 12;
-            graphics_draw_text(font_small, "Score at least", 6, y, 1.0f, COLOR_WHITE);
-            y += 12;
-            format_score(game_get_current_blind_score(), str, sizeof(str));
-            graphics_draw_text(font_big, str, BLIND_CHIP_WIDTH * 1.5f + 6, y + BLIND_CHIP_HEIGHT / 2 - 6, 1.0f, COLOR_SCORE_NUMBER_TEXT_ADD_MULT);
-
             struct BlindType *blind_type = &g_game_state.current_blinds[g_game_state.blind];
-            int tex_blind_chips_x = 0;
-            int tex_blind_chips_y = 0;
-            tex_blind_chips_x = blind_type->u / 15;
-            tex_blind_chips_y = blind_type->v / 15;
-            graphics_set_texture(tex_blind_chips[tex_blind_chips_x][tex_blind_chips_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_rotated_quad(
-                6, y, BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT,
-                1 + (blind_type->u  - tex_blind_chips_x * 15) * (BLIND_CHIP_WIDTH + 2),
-                1 + (blind_type->v - tex_blind_chips_y * 15) * (BLIND_CHIP_HEIGHT + 2),
-                BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT, COLOR_WHITE, 0.0f);
+            draw_ui_box(left, y, width, 14.0f, main_col);
+            graphics_draw_text_center(font_big, game_util_get_blind_name(g_game_state.blind), center, y + 7.0f, 1.0f, COLOR_WHITE);
 
-            y += 36;
-
+            draw_ui_rect(left, y + 16.0f, width, 42.0f, 3.0f, dark_col);
+            graphics_draw_text_center(font_small, "Target score", center, y + 23.0f, 1.0f, COLOR_WHITE);
+            game_draw_blind_chip(blind_type, left + 3.0f, y + 33.0f, 22.0f);
+            float score_cx = left + 27.0f + (width - 29.0f) / 2.0f;
+            format_score(game_get_current_blind_score(), str, sizeof(str));
+            game_draw_number(str, score_cx, y + 44.5f, width - 29.0f, UI_RED);
             break;
         }
         case GAME_STAGE_SHOP:
@@ -1050,188 +1546,178 @@ void game_draw_left_info()
             if (shop_anim > 3) shop_anim = 0;
 
             graphics_set_texture(tex_shop, GRAPHICS_TEXTURE_FILTER_LINEAR);
-            graphics_draw_quad(4.0f, y - 8.0f, DRAW_LEFT_INFO_WIDTH - 4.0f, 50.0f, 113 * shop_anim, 0, 113, 57, COLOR_WHITE);
-            y += 60;
-            break;
-        }
-        default:
-        {
-            y += 60;
+            graphics_draw_quad(left, y + 3.0f, width, 50.0f, 113 * shop_anim, 0, 113, 57, COLOR_WHITE);
             break;
         }
     }
 
-    graphics_set_no_texture();
-    graphics_draw_quad(4, y - 2, DRAW_LEFT_INFO_WIDTH - 4, 30, 0, 0, 0, 0, COLOR_DARK_GREY_2);
-
-    graphics_draw_text(font_big, "Round Score", 6, y, 1.0f, COLOR_WHITE);
-
-    y += 12;
-    graphics_set_no_texture();
-    graphics_draw_quad(6, y, 88, 12, 0, 0, 0, 0, COLOR_DARK_GREY);
-    y += 2;
+    // Round score: "Round" / "score" stacked, the value in the inset
+    y = 65.0f;
+    draw_ui_box(left, y, width, 29.0f, box_col);
+    graphics_draw_text_center(font_small, "Round", left + 20.5f, y + 7.5f, 1.0f, COLOR_WHITE);
+    graphics_draw_text_center(font_small, "score", left + 20.5f, y + 21.0f, 1.0f, COLOR_WHITE);
+    draw_ui_rect(left + 41.0f, y + 2.0f, width - 43.0f, 25.0f, 3.0f, box_dark_col);
     format_score(g_game_state.score, str, sizeof(str));
-    graphics_draw_text_center(font_big, str, 2.0f + (DRAW_LEFT_INFO_WIDTH / 2.0f), y + 4, 1.0f, COLOR_WHITE);
+    game_draw_number(str, left + 41.0f + (width - 43.0f) / 2.0f, y + 14.5f, width - 47.0f, COLOR_WHITE);
 
-    y += 18;
-
-    graphics_set_no_texture();
-    graphics_draw_quad(4, y - 2, DRAW_LEFT_INFO_WIDTH - 4, 36, 0, 0, 0, 0, COLOR_DARK_GREY_2);
-    // Draw poker hand
-    graphics_draw_text_center(font_small, g_poker_hand_names[g_game_state.current_poker_hand], DRAW_LEFT_INFO_WIDTH / 2.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    // Draw poker hand level
-    y += 10;
+    // Poker hand: name and level, chips X mult
+    y = 97.0f;
+    draw_ui_box(left, y, width, 50.0f, ui_darken(UI_BLACK, 0.1f));
     if (g_game_state.current_poker_hand != GAME_POKER_HAND_NONE)
     {
-        sprintf(str, "Level %d", g_game_state.poker_hand_level[g_game_state.current_poker_hand]);
-        graphics_draw_text_center(font_small, str, DRAW_LEFT_INFO_WIDTH / 2.0f, y + 4.0f, 1.0f, COLOR_WHITE);
+        // "Flush lvl.1" on one line like the real HUD; long names put the level underneath
+        int hand = g_game_state.current_poker_hand;
+        int lvl = g_game_state.poker_hand_level[hand];
+        const char *name = game_hud_poker_hand_name(hand);
+        sprintf(str, "lvl.%d", lvl);
+        static int cached_hand = -1, cached_lvl = -1;
+        static float cached_name_w = 0.0f, cached_lvl_w = 0.0f;
+        if (cached_hand != hand || cached_lvl != lvl)
+        {
+            cached_name_w = graphics_get_text_width(font_big, name);
+            cached_lvl_w = graphics_get_text_width(font_small, str);
+            cached_hand = hand;
+            cached_lvl = lvl;
+        }
+        if (cached_name_w + 4.0f + cached_lvl_w <= width - 2.0f)
+        {
+            float x0 = center - (cached_name_w + 4.0f + cached_lvl_w) / 2.0f;
+            graphics_draw_text(font_big, name, x0, y + 7.0f, 1.0f, COLOR_WHITE);
+            graphics_draw_text(font_small, str, x0 + cached_name_w + 4.0f, y + 7.0f, 1.0f, UI_JOKER_GREY);
+        }
+        else
+        {
+            graphics_draw_text_center(font_big, name, center, y + 6.5f, 1.0f, COLOR_WHITE);
+            graphics_draw_text_center(font_small, str, center, y + 18.5f, 1.0f, UI_JOKER_GREY);
+        }
     }
 
-    y += 10;
-    graphics_set_no_texture();
+    float jiggle_x = 0.0f, jiggle_y = 0.0f;
     if (g_game_state.stage == GAME_STAGE_INGAME && g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_PICK_HAND &&
-        g_game_state.current_base_chips *  g_game_state.current_base_mult >= game_get_current_blind_score())
+        g_game_state.current_base_chips * g_game_state.current_base_mult >= game_get_current_blind_score())
     {
-        graphics_draw_quad(6 + (rand()%5 - 2), y + (rand()%5 - 2), 38, 12, 0, 0, 0, 0, COLOR_LIGHT_BLUE);
-        graphics_draw_quad(56 + (rand()%5 - 2), y + (rand()%5 - 2), 38, 12, 0, 0, 0, 0, COLOR_LIGHT_RED);
+        jiggle_x = rand() % 3 - 1;
+        jiggle_y = rand() % 3 - 1;
     }
-    else
-    {
-        graphics_draw_quad(6, y, 38, 12, 0, 0, 0, 0, COLOR_LIGHT_BLUE);
-        graphics_draw_quad(56, y, 38, 12, 0, 0, 0, 0, COLOR_LIGHT_RED);
-    }
-
-    y += 2;
+    float box_w = (width - 12.0f) / 2.0f;
+    draw_ui_box(left + 2.0f + jiggle_x, y + 25.0f + jiggle_y, box_w, 23.0f, UI_BLUE);
+    draw_ui_box(left + width - 2.0f - box_w - jiggle_x, y + 25.0f - jiggle_y, box_w, 23.0f, UI_RED);
+    graphics_draw_text_center(font_big, "X", center, y + 36.5f, 1.0f, UI_RED);
     format_score(g_game_state.current_base_chips, str, sizeof(str));
-    graphics_draw_text_center(font_small, str, DRAW_LEFT_INFO_WIDTH / 4.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "x");
-    graphics_draw_text(font_small, str, 47, y, 1.0f, 0xFF8888FF);
+    game_draw_number(str, left + 2.0f + box_w / 2.0f + jiggle_x, y + 36.5f + jiggle_y, box_w - 4.0f, COLOR_WHITE);
     format_score(g_game_state.current_base_mult, str, sizeof(str));
-    graphics_draw_text_center(font_small, str, 2.0f + 3.0f * (DRAW_LEFT_INFO_WIDTH / 4.0f), y + 4.0f, 1.0f, COLOR_WHITE);
+    game_draw_number(str, left + width - 2.0f - box_w / 2.0f - jiggle_x, y + 36.5f - jiggle_y, box_w - 4.0f, COLOR_WHITE);
 
-    y += 18;
-    graphics_set_no_texture();
-    graphics_draw_quad(4, y - 4, DRAW_LEFT_INFO_WIDTH - 4, 32, 0, 0, 0, 0, COLOR_DARK_GREY_2);
-
-    graphics_draw_text(font_small, "Hands", 10, y, 1.0f, COLOR_WHITE);
-    graphics_draw_text(font_small, "Discards", 48, y, 1.0f, COLOR_WHITE);
-    y += 15;
-    graphics_set_no_texture();
-    graphics_draw_quad(8, y - 2, (DRAW_LEFT_INFO_WIDTH / 2.0f) - 8, 11, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad((DRAW_LEFT_INFO_WIDTH / 2.0f) + 4, y - 2, (DRAW_LEFT_INFO_WIDTH / 2.0f) - 8, 11, 0, 0, 0, 0, COLOR_DARK_GREY);
-
+    y = 150.0f;
     sprintf(str, "%d", g_game_state.current_hands);
-    graphics_draw_text_center(font_small, str, 2.0f + DRAW_LEFT_INFO_WIDTH / 4.0f, y + 4, 1.0f, COLOR_TEXT_BLUE);
+    game_draw_hud_counter(left, y, width, "Hands", str, UI_BLUE, box_col, box_dark_col);
     sprintf(str, "%d", g_game_state.current_discards);
-    graphics_draw_text_center(font_small, str, 3.0f * (DRAW_LEFT_INFO_WIDTH / 4.0f), y + 4, 1.0f, COLOR_LIGHT_RED);
+    game_draw_hud_counter(left, y + 17.0f, width, "Discards", str, UI_RED, box_col, box_dark_col);
 
-    y += 21;
-    graphics_set_no_texture();
-    graphics_draw_quad(4, y - 6, DRAW_LEFT_INFO_WIDTH - 4, 19, 0, 0, 0, 0, COLOR_DARK_GREY_2);
-    graphics_draw_quad(8, y - 2, DRAW_LEFT_INFO_WIDTH - 12, 11, 0, 0, 0, 0, COLOR_DARK_GREY);
-
+    // Money
+    y = 185.0f;
+    draw_ui_box(left, y, width, 25.0f, box_col);
+    draw_ui_rect(left + 3.0f, y + 1.0f, width - 6.0f, 23.0f, 3.0f, box_dark_col);
     sprintf(str, "$%d", g_game_state.wealth);
-    graphics_draw_text_center(font_big, str, DRAW_LEFT_INFO_WIDTH / 2, y + 4.0f, 1.0f, COLOR_TEXT_YELLOW);
+    game_draw_number(str, center, y + 12.5f, width - 10.0f, UI_MONEY);
 
-    y += 20;
-    graphics_set_no_texture();
-    graphics_draw_quad(4, y - 4, DRAW_LEFT_INFO_WIDTH - 4, 32, 0, 0, 0, 0, COLOR_DARK_GREY_2);
-
-    graphics_draw_text_center(font_small, "Ante", 2.0f + DRAW_LEFT_INFO_WIDTH / 4.0f, y + 4, 1.0f, COLOR_WHITE);
-    graphics_draw_text_center(font_small, "Round", 3.0f * (DRAW_LEFT_INFO_WIDTH / 4.0f), y + 4, 1.0f, COLOR_WHITE);
-    y += 15;
-    graphics_set_no_texture();
-    graphics_draw_quad(8, y - 2, (DRAW_LEFT_INFO_WIDTH / 2.0f) - 8, 11, 0, 0, 0, 0, COLOR_DARK_GREY);
-    graphics_draw_quad((DRAW_LEFT_INFO_WIDTH / 2.0f) + 4, y - 2, (DRAW_LEFT_INFO_WIDTH / 2.0f) - 8, 11, 0, 0, 0, 0, COLOR_DARK_GREY);
-
-    sprintf(str, "#5%d#-/8", g_game_state.ante);
-    graphics_draw_text_formatted_center(font_small, str, NULL, 2.0f + DRAW_LEFT_INFO_WIDTH / 4.0f, y + 4, 1.0f, COLOR_WHITE);
+    // Ante (with the stake chip after the label), Round
+    y = 213.0f;
+    if (g_game_state.endless) sprintf(str, "%d", g_game_state.ante);
+    else sprintf(str, "%d/8", g_game_state.ante);
+    game_draw_hud_counter(left, y, width, "Ante", str, UI_FILTER, box_col, box_dark_col);
+    static float ante_w = -1.0f;
+    if (ante_w < 0.0f) ante_w = graphics_get_text_width(font_small, "Ante");
+    game_draw_stake_chip(g_game_state.selected_stake, left + 4.0f + ante_w + 4.0f, y + 2.0f, 11.0f);
     sprintf(str, "%d", g_game_state.round);
-    graphics_draw_text_center(font_small, str, 3.0f * (DRAW_LEFT_INFO_WIDTH / 4.0f), y + 4, 1.0f, COLOR_TEXT_ORANGE);
+    game_draw_hud_counter(left, y + 17.0f, width, "Round", str, UI_FILTER, box_col, box_dark_col);
 
-    y += 20;
-    if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_RUN_INFO)
-    {
-        graphics_draw_solid_quad(4, y - 2, DRAW_LEFT_INFO_WIDTH - 4, 24.0f, COLOR_WHITE);
-    }
-    graphics_draw_solid_quad(6, y, DRAW_LEFT_INFO_WIDTH - 8, 20.0f, COLOR_LIGHT_RED);
-    graphics_draw_text_center(font_small, "Run Info", (DRAW_LEFT_INFO_WIDTH / 2.0f) + 4, y + 10, 1.0f, COLOR_WHITE);
+    // Run Info
+    y = 249.0f;
+    draw_ui_button(left, y, width, 15.0f, UI_RED, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_RUN_INFO);
+    graphics_draw_text_center(font_big, "Run Info", center, y + 7.5f, 1.0f, COLOR_WHITE);
+
+    game_draw_active_tags();
 }
 
 void game_draw_cash_out_panel()
 {
-    char str[32];
+    char str[48];
 
-    int x = 140;
+    const float x = 110.0f, w = 300.0f;
     float y = g_game_state.cash_out_panel_y;
 
-    graphics_set_no_texture();
-    graphics_draw_quad(x, y, 250, SCREEN_HEIGHT - 100, 0, 0, 0, 0, COLOR_DARK_GREY);
-    y += 16;
+    game_draw_panel(x, y, w, SCREEN_HEIGHT - 96.0f);
+    y += 6.0f;
     if (g_game_state.cash_out_done)
     {
         sprintf(str, "Cash Out: $%d", g_game_state.cash_out_value);
-        float str_size = (float)strlen(str) * 8.0f;
-        graphics_draw_solid_quad((x + 125.0f) - (str_size / 2.0f) - 6.0f, y - 10.0f, str_size + 12.0f, 20.0f, COLOR_WHITE);
-        graphics_draw_solid_quad((x + 125.0f) - (str_size / 2.0f) - 4.0f, y - 8.0f, str_size + 8.0f, 16.0f, COLOR_TEXT_ORANGE);
-        graphics_draw_text_center(font_big, str, x + 125.0f, y, 1.0f, COLOR_WHITE);
+        draw_ui_button(x + 20.0f, y, w - 40.0f, 22.0f, UI_ORANGE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_CASH_OUT_PANEL);
+        graphics_draw_text_center(font_big, str, x + w / 2.0f, y + 11.0f, 1.0f, COLOR_WHITE);
     }
-    y += 20;
+    y += 30.0f;
     if (g_game_state.cash_out_blind > 0)
     {
         struct BlindType *blind_type = &g_game_state.current_blinds[g_game_state.blind];
-        int tex_blind_chips_x = 0;
-        int tex_blind_chips_y = 0;
-        tex_blind_chips_x = blind_type->u / 15;
-        tex_blind_chips_y = blind_type->v / 15;
-        graphics_set_texture(tex_blind_chips[tex_blind_chips_x][tex_blind_chips_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
-        graphics_draw_rotated_quad(
-            x + 4, y, BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT,
-            1 + (blind_type->u  - tex_blind_chips_x * 15) * (BLIND_CHIP_WIDTH + 2),
-            1 + (blind_type->v - tex_blind_chips_y * 15) * (BLIND_CHIP_HEIGHT + 2),
-            BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT, COLOR_WHITE, 0.0f);
-
-
-        graphics_draw_text(font_small, "Score at least", x + 10 + BLIND_CHIP_WIDTH, y, 1.0f, COLOR_WHITE);
-        sprintf(str, "%.0f", game_get_current_blind_score());
-        graphics_draw_text(font_big, str, x + 10 + BLIND_CHIP_WIDTH, y + 14, 1.0f, COLOR_TEXT_RED);
-        sprintf(str, "$%d", g_game_state.cash_out_blind);
-        graphics_draw_text(font_small, str, x + 200, y, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
-        y += BLIND_CHIP_HEIGHT;
-
-        graphics_draw_text(font_small, "........................................", x + 4, y, 1.0f, COLOR_WHITE);
-        y += 16;
+        draw_ui_rect(x + 6.0f, y, w - 12.0f, 42.0f, 3.0f, UI_BLACK);
+        game_draw_blind_chip(blind_type, x + 10.0f, y + 5.0f, BLIND_CHIP_WIDTH);
+        graphics_draw_text(font_small, "Score at least", x + 14.0f + BLIND_CHIP_WIDTH, y + 3.0f, 1.0f, COLOR_WHITE);
+        format_score(game_get_current_blind_score(), str, sizeof(str));
+        int score_font = graphics_get_text_width(font_huge, str) <= 130.0f ? font_huge : font_big;
+        graphics_draw_text(score_font, str, x + 14.0f + BLIND_CHIP_WIDTH, y + 17.0f, 1.0f, UI_RED);
+        game_draw_cash_out_money(x + w - 12.0f, y + 15.0f, g_game_state.cash_out_blind);
+        y += 48.0f;
     }
+    // add_round_eval_row order: hands, discards, jokers, tags, interest.
+    // cash_out_hands / cash_out_discards hold dollars; the count shown is dollars / rate.
     if (g_game_state.cash_out_hands > 0)
     {
-        sprintf(str, "%d", g_game_state.cash_out_hands);
-        graphics_draw_text(font_big, str, x + 4, y, 1.0f, COLOR_TEXT_BLUE);
-        graphics_draw_text(font_small, "Remaining hands ($1 each)", x + 4 + 16, y, 1.0f, COLOR_WHITE);
-        sprintf(str, "$%d", g_game_state.cash_out_hands);
-        graphics_draw_text(font_small, str, x + 200, y, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
-        y += 16;
+        int rate = deck_money_per_hand(&g_game_state);
+        sprintf(str, "%d", g_game_state.cash_out_hands / rate);
+        graphics_draw_text(font_big, str, x + 10.0f, y, 1.0f, UI_BLUE);
+        sprintf(str, "Remaining Hands ($%d each)", rate);
+        graphics_draw_text(font_small, str, x + 30.0f, y, 1.0f, COLOR_WHITE);
+        game_draw_cash_out_money(x + w - 12.0f, y, g_game_state.cash_out_hands);
+        y += 16.0f;
+    }
+    if (g_game_state.cash_out_discards > 0)
+    {
+        int rate = MAX(deck_money_per_discard(&g_game_state), 1);
+        sprintf(str, "%d", g_game_state.cash_out_discards / rate);
+        graphics_draw_text(font_big, str, x + 10.0f, y, 1.0f, UI_RED);
+        sprintf(str, "Remaining Discards ($%d each)", rate);
+        graphics_draw_text(font_small, str, x + 30.0f, y, 1.0f, COLOR_WHITE);
+        game_draw_cash_out_money(x + w - 12.0f, y, g_game_state.cash_out_discards);
+        y += 16.0f;
+    }
+    if (g_game_state.cash_out_jokers > 0)
+    {
+        graphics_draw_text(font_big, "Jokers", x + 10.0f, y, 1.0f, UI_FILTER);
+        game_draw_cash_out_money(x + w - 12.0f, y, g_game_state.cash_out_jokers);
+        y += 16.0f;
+    }
+    if (g_game_state.cash_out_tags > 0)
+    {
+        // Investment Tag is the only tag paying at the round evaluation: its sprite + condition
+        game_draw_tag_icon(TAG_INVESTMENT, x + 10.0f, y - 2.0f, 14.0f, COLOR_WHITE);
+        graphics_draw_text(font_small, "Defeat the Boss Blind", x + 30.0f, y, 1.0f, COLOR_WHITE);
+        game_draw_cash_out_money(x + w - 12.0f, y, g_game_state.cash_out_tags);
+        y += 16.0f;
     }
     if (g_game_state.cash_out_interest > 0)
     {
         sprintf(str, "%d", g_game_state.cash_out_interest);
-        graphics_draw_text(font_big, str, x + 4, y, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
-        graphics_draw_text(font_small, "1 interest per $5 (5 max)", x + 4 + 16, y, 1.0f, COLOR_WHITE);
-        sprintf(str, "$%d", g_game_state.cash_out_interest);
-        graphics_draw_text(font_small, str, x + 200, y, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
-        y += 16;
-    }
-    if (g_game_state.cash_out_jokers > 0)
-    {
-        graphics_draw_text(font_small, "Jokers", x + 4, y, 1.0f, COLOR_WHITE);
-        sprintf(str, "$%d", g_game_state.cash_out_jokers);
-        graphics_draw_text(font_small, str, x + 200, y, 1.0f, COLOR_SCORE_NUMBER_TEXT_MONEY);
+        graphics_draw_text(font_big, str, x + 10.0f, y, 1.0f, UI_MONEY);
+        int rate = cashout_to_the_moon_rate(game_util_get_real_joker_type_count(JOKER_TYPE_TO_THE_MOON));
+        sprintf(str, "%d interest per $5 (%d max)", rate, rate * voucher_interest_cap(&g_game_state) / 5);
+        graphics_draw_text(font_small, str, x + 30.0f, y, 1.0f, COLOR_WHITE);
+        game_draw_cash_out_money(x + w - 12.0f, y, g_game_state.cash_out_interest);
     }
 }
 
 void game_draw_booster_items()
 {
-    graphics_set_no_texture();
-    graphics_draw_quad(DRAW_BOOSTER_ITEMS_X, DRAW_BOOSTER_ITEMS_Y, DRAW_BOOSTER_ITEMS_WIDTH, CARD_HEIGHT, 0, 0, 0, 0, COLOR_SHADOW);
+    draw_ui_rect(DRAW_BOOSTER_ITEMS_X - 2.0f, DRAW_BOOSTER_ITEMS_Y - 2.0f, DRAW_BOOSTER_ITEMS_WIDTH + 4.0f, CARD_HEIGHT + 4.0f, 4.0f, AREA_COLOR);
 
     for (int i = 0; i < g_game_state.shop.booster_total_items; i++)
     {
@@ -1251,6 +1737,9 @@ void game_draw_booster_items()
                 case ITEM_TYPE_TAROT:
                     game_draw_tarot(&(g_game_state.shop.booster_items[i].info.tarot));
                     break;
+                case ITEM_TYPE_SPECTRAL:
+                    game_draw_spectral(&(g_game_state.shop.booster_items[i].info.spectral));
+                    break;
             }
         }
     }
@@ -1261,7 +1750,7 @@ void game_draw_booster_items()
         {
             struct DrawObject *draw = &(g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.draw);
             game_draw_card_frame(draw);
-            game_draw_item_button(draw, GAMEPAD_UI_RIGHT_TRIGGER, "Select", NULL, COLOR_RED_BUTTON, false);
+            game_draw_item_button(draw, GAMEPAD_UI_RIGHT_TRIGGER, "Select", NULL, UI_GREEN, false);
             switch(g_game_state.shop.booster_items[g_game_state.highlighted_item].type)
             {
                 case ITEM_TYPE_CARD:
@@ -1276,10 +1765,14 @@ void game_draw_booster_items()
                 case ITEM_TYPE_TAROT:
                     game_draw_tarot_hint(&(g_game_state.shop.booster_items[g_game_state.highlighted_item].info.tarot));
                     break;
+                case ITEM_TYPE_SPECTRAL:
+                    game_draw_spectral_hint(&(g_game_state.shop.booster_items[g_game_state.highlighted_item].info.spectral));
+                    break;
             }
         }
     }
 }
+
 
 void game_draw_shop()
 {
@@ -1294,37 +1787,32 @@ void game_draw_shop()
             float x = 106.0f;
             float y = 90.0f;
 
-            graphics_draw_solid_quad(x, y, 300.0f, SCREEN_HEIGHT - y - 2.0f, COLOR_DARK_GREY_2);
+            draw_ui_rect(x - 2.0f, y - 2.0f, 304.0f, SCREEN_HEIGHT - y + 6.0f, 5.0f, ui_mix(UI_RED, UI_BLACK, 0.9f));
+            draw_ui_rect(x, y, 300.0f, SCREEN_HEIGHT - y + 4.0f, 4.0f, ui_darken(UI_BLACK, 0.1f));
 
-            // Buttons
-            if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_NEXT_ROUND)
-            {
-                graphics_draw_solid_quad(x + 2.0f, y + 2.0f, 84.0f, 34.0f, COLOR_WHITE);
-            }
-            graphics_draw_solid_quad(x + 4.0f, y + 4.0f, 80.0f, 30.0f, COLOR_RED_BUTTON);
-            graphics_draw_text_center(font_small, "Next Round", x + 4.0f + 40.0f, y + 4.0f + 15.0f, 1.0f, COLOR_WHITE);
+            draw_ui_button(x + 4.0f, y + 6.0f, 80.0f, 32.0f, UI_RED, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_NEXT_ROUND);
+            graphics_draw_text_center(font_big, "Next", x + 44.0f, y + 14.5f, 1.0f, COLOR_WHITE);
+            graphics_draw_text_center(font_big, "Round", x + 44.0f, y + 28.5f, 1.0f, COLOR_WHITE);
 
-            if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_REROLL)
-            {
-                graphics_draw_solid_quad(x + 2.0f, y + 36.0f, 84.0f, 34.0f, COLOR_WHITE);
-            }
-            graphics_draw_solid_quad(x + 4.0f, y + 38.0f, 80.0f, 30.0f, COLOR_GREEN_BUTTON);
-            graphics_draw_text_center(font_small, "Reroll", x + 4.0f + 40.0f, y + 8.0f + 30.0f + 10.0f, 1.0f, COLOR_WHITE);
+            draw_ui_button(x + 4.0f, y + 44.0f, 80.0f, 32.0f, UI_GREEN, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_SHOP_REROLL);
+            graphics_draw_text_center(font_big, "Reroll", x + 44.0f, y + 52.5f, 1.0f, COLOR_WHITE);
             char str[16];
             sprintf(str, "$%d", game_util_get_reroll_cost());
-            graphics_draw_text_center(font_small, str, x + 4.0f + 40.0f, y + 8.0f + 30.0f + 15.0f + 8.0f, 1.0f, COLOR_WHITE);
+            graphics_draw_text_center(font_big, str, x + 44.0f, y + 66.5f, 1.0f, COLOR_WHITE);
 
-            // Singles
-            graphics_draw_solid_quad(x + 92.0f, y + 4.0f, 200.0f, 80.0f, COLOR_DARK_GREY);
+            draw_ui_rect(x + 90.0f, y + 4.0f, 206.0f, 82.0f, 4.0f, AREA_COLOR);
             game_draw_shop_singles();
 
-            // Boosters
-            graphics_draw_solid_quad(x + 122.0f, y + 92.0f, 170.0f, 80.0f, COLOR_DARK_GREY);
+            game_draw_shop_vouchers(x + 4.0f, y + 92.0f);
+
+            draw_ui_rect(x + 120.0f, y + 92.0f, 176.0f, 84.0f, 4.0f, AREA_COLOR);
             game_draw_shop_boosters();
 
             game_draw_shop_selected_single();
 
             game_draw_shop_selected_booster();
+
+            game_draw_shop_selected_voucher();
 
             break;
         }
@@ -1334,9 +1822,10 @@ void game_draw_shop()
         }
         case GAME_SUBSTAGE_SHOP_BOOSTER_NO_HAND:
         {
-            graphics_draw_solid_quad(DRAW_BOOSTER_ITEMS_X + (DRAW_BOOSTER_ITEMS_WIDTH / 2.0f) - 50.0f, DRAW_BOOSTER_ITEMS_Y + CARD_HEIGHT, 100.0f, 30.0f, COLOR_DARK_GREY_2);
+            float cx = DRAW_BOOSTER_ITEMS_X + (DRAW_BOOSTER_ITEMS_WIDTH / 2.0f);
+            draw_ui_box(cx - 50.0f, DRAW_BOOSTER_ITEMS_Y + CARD_HEIGHT + 6.0f, 100.0f, 18.0f, UI_BLACK);
             graphics_draw_text_center(font_big, g_game_state.shop.opened_booster.size == BOOSTER_PACK_SIZE_MEGA ? "Choose 2" : "Choose 1",
-                DRAW_BOOSTER_ITEMS_X + (DRAW_BOOSTER_ITEMS_WIDTH / 2.0f), DRAW_BOOSTER_ITEMS_Y + CARD_HEIGHT + 15.0f, 1.0f, COLOR_WHITE);
+                cx, DRAW_BOOSTER_ITEMS_Y + CARD_HEIGHT + 15.0f, 1.0f, COLOR_WHITE);
 
             game_draw_booster_items();
 
@@ -1356,125 +1845,149 @@ void game_draw_shop()
             break;
         }
     }
+
+    game_draw_score_number();
 }
 
 void game_draw_score_number()
 {
-    if (g_game_state.score_number.show_score_number)
+    int active_idx[SCORE_POPUP_COUNT];
+    float px[SCORE_POPUP_COUNT], py[SCORE_POPUP_COUNT];
+    float pw[SCORE_POPUP_COUNT], ph[SCORE_POPUP_COUNT];
+    uint32_t pcol[SCORE_POPUP_COUNT];
+    int count = 0;
+
+    for (int n = 0; n < SCORE_POPUP_COUNT; n++)
     {
+        if (!g_game_state.score_number[n].show_score_number) continue;
+
         float x = 0.0f, y = 0.0f;
-        if (g_game_state.score_number.card != NULL)
+        if (g_game_state.score_number[n].fixed)
         {
-            x = g_game_state.score_number.card->draw.x + CARD_WIDTH / 2.0f;
-            y = g_game_state.score_number.card->draw.y - 16.0f;
+            x = g_game_state.score_number[n].x;
+            y = g_game_state.score_number[n].y;
         }
-        else if (g_game_state.score_number.joker != NULL)
+        else if (g_game_state.score_number[n].card != NULL)
         {
-            x = g_game_state.score_number.joker->draw.x + CARD_WIDTH / 2.0f;
-            y = g_game_state.score_number.joker->draw.y + CARD_HEIGHT + 10.0f;
+            x = g_game_state.score_number[n].card->draw.x + CARD_WIDTH / 2.0f;
+            y = g_game_state.score_number[n].card->draw.y - 16.0f;
+        }
+        else
+        {
+            x = DRAW_HAND_X + DRAW_HAND_WIDTH / 2.0f;
+            y = DRAW_PLAYED_CARDS_Y;
         }
 
-        graphics_set_no_texture();
-        float quad_size = 16.0f * g_game_state.score_number.back_quad_scale;
-
-        switch (g_game_state.score_number.score_number_type)
+        uint32_t color;
+        switch (g_game_state.score_number[n].score_number_type)
         {
             case SCORE_NUMBER_ADD_CHIPS:
-                graphics_draw_rotated_quad(x - quad_size / 2.0f, y - quad_size / 2.0f, quad_size, quad_size, 0, 0, 0, 0, COLOR_SCORE_NUMBER_TEXT_CHIPS, g_game_state.score_number.back_quad_angle);
-                graphics_draw_text_center(font_big, g_game_state.score_number.text, x, y, g_game_state.score_number.text_scale, COLOR_WHITE);
-                break;
-            case SCORE_NUMBER_ADD_MULT:
-                graphics_draw_rotated_quad(x - quad_size / 2.0f, y - quad_size / 2.0f, quad_size, quad_size, 0, 0, 0, 0, COLOR_SCORE_NUMBER_TEXT_ADD_MULT, g_game_state.score_number.back_quad_angle);
-                graphics_draw_text_center(font_big, g_game_state.score_number.text, x, y, g_game_state.score_number.text_scale * 0.8, COLOR_WHITE);
-                break;
-            case SCORE_NUMBER_MULT_MULT:
-            case SCORE_NUMBER_AGAIN:
-                graphics_draw_rotated_quad(x - quad_size / 2.0f, y - quad_size / 2.0f, quad_size, quad_size, 0, 0, 0, 0, COLOR_SCORE_NUMBER_TEXT_MULT_MULT, g_game_state.score_number.back_quad_angle);
-                graphics_draw_text_center(font_big, g_game_state.score_number.text, x, y, g_game_state.score_number.text_scale * 0.8, COLOR_WHITE);
-                break;
+            case SCORE_NUMBER_TEXT_BLUE:
+            case SCORE_NUMBER_TEXT_PLANET:   color = UI_BLUE;     break;
             case SCORE_NUMBER_ADD_MONEY:
-                graphics_draw_rotated_quad(x - quad_size / 2.0f, y - quad_size / 2.0f, quad_size, quad_size, 0, 0, 0, 0, COLOR_SCORE_NUMBER_TEXT_MONEY, g_game_state.score_number.back_quad_angle);
-                graphics_draw_text_center(font_big, g_game_state.score_number.text, x, y, g_game_state.score_number.text_scale, COLOR_WHITE);
-            default:
-                break;
+            case SCORE_NUMBER_TEXT_MONEY:    color = UI_MONEY;    break;
+            case SCORE_NUMBER_TEXT_TAROT:    color = UI_PURPLE;   break;
+            case SCORE_NUMBER_TEXT_SPECTRAL: color = UI_SPECTRAL; break;
+            case SCORE_NUMBER_TEXT_FILTER:   color = UI_FILTER;   break;
+            case SCORE_NUMBER_TEXT_RED:
+            default:                         color = UI_RED;      break;
         }
+
+        const char *text = g_game_state.score_number[n].text;
+        float pop = g_game_state.score_number[n].back_quad_scale;
+        active_idx[count] = n;
+        px[count] = x;
+        py[count] = y;
+        pw[count] = (graphics_get_text_width(font_big, text) + 12.0f) * pop;
+        ph[count] = 18.0f * pop;
+        pcol[count] = color;
+        count++;
+    }
+
+    if (count == 0) return;
+
+    popup_layout_boxes(px, py, pw, ph, count,
+                       DRAW_LEFT_INFO_WIDTH + 2.0f, SCREEN_WIDTH - 2.0f,
+                       2.0f, SCREEN_HEIGHT - 4.0f, 2.0f);
+
+    for (int i = 0; i < count; i++)
+    {
+        const char *text = g_game_state.score_number[active_idx[i]].text;
+        float x = px[i], y = py[i], bw = pw[i], bh = ph[i];
+        draw_ui_rect(x - bw / 2.0f + 1.0f, y - bh / 2.0f + 3.0f, bw, bh, 4.0f, UI_SHADOW);
+        draw_ui_box(x - bw / 2.0f, y - bh / 2.0f, bw, bh, pcol[i]);
+        graphics_draw_text_center(font_big, text, x, y, 1.0f, COLOR_WHITE);
     }
 }
 
-#define END_GAME_WIDTH 240
-#define END_GAME_HEIGHT 220
+#define END_GAME_WIDTH 280
+#define END_GAME_HEIGHT 228
 
-void game_draw_end_game_info(const char *title, int color)
+// Button with its gamepad prompt on the left, label centred in the rest.
+static void game_draw_prompt_button(float x, float y, float w, float h, int gamepad_ui, const char *label, uint32_t color)
 {
+    draw_ui_button(x, y, w, h, color, false);
+    graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_quad(x + 2.0f, y + (h - 16.0f) / 2.0f, 16.0f, 16.0f,
+        g_gamepad_ui_text_coords[gamepad_ui].x, g_gamepad_ui_text_coords[gamepad_ui].y, 32, 32, COLOR_WHITE);
+    graphics_draw_text_center(font_big, label, x + 18.0f + (w - 18.0f) / 2.0f, y + h / 2.0f, 1.0f, COLOR_WHITE);
+}
+
+void game_draw_end_game_info(const char *title, int color, bool you_win)
+{
+    static const char *labels[] = { "Best Hand", "Most Played Hand", "Cards Played", "Cards Discarded", "Cards Purchased", "Times Rerolled" };
     char str[32];
 
     float x = (SCREEN_WIDTH - END_GAME_WIDTH) / 2.0f;
     float y = (SCREEN_HEIGHT - END_GAME_HEIGHT) / 2.0f;
-    graphics_draw_solid_quad(x, y, END_GAME_WIDTH, END_GAME_HEIGHT, COLOR_DARK_GREY);
+    game_draw_panel(x, y, END_GAME_WIDTH, END_GAME_HEIGHT);
 
-    y += 12.0f;
-    graphics_draw_text_center(font_big, title, SCREEN_WIDTH / 2.0f, y, 1.0f, color);
+    y += 14.0f;
+    graphics_draw_text_center(font_huge, title, SCREEN_WIDTH / 2.0f, y + 2.0f, 1.0f, color);
 
-    y += 20.0f;
-    graphics_draw_solid_quad(x + 6.0f,  y - 6.0f, (END_GAME_WIDTH / 2.0f) - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + 70.0f, y - 2.0f, (END_GAME_WIDTH / 4.0f) - 24.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Ante", x + 28.0f, y + 4.0f, 1.0f, COLOR_WHITE);
+    y += 26.0f;
+    float half = END_GAME_WIDTH / 2.0f;
     sprintf(str, "%d", g_game_state.ante);
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 4.0f) + 28.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    graphics_draw_solid_quad((END_GAME_WIDTH / 2.0f) + x + 6.0f, y - 6.0f, (END_GAME_WIDTH / 2.0f) - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad((END_GAME_WIDTH / 2.0f) + x + 70.0f, y - 2.0f, (END_GAME_WIDTH / 4.0f) - 24.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Round", (END_GAME_WIDTH / 2.0f) + x + 28.0f, y + 4.0f, 1.0f, COLOR_WHITE);
+    game_draw_stat_row(x + 6.0f, y, half - 9.0f, "Ante", str, UI_FILTER);
     sprintf(str, "%d", g_game_state.round);
-    graphics_draw_text_center(font_small, str, (END_GAME_WIDTH / 2.0f) + x + (END_GAME_WIDTH / 4.0f) + 28.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Best Hand", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    format_score(g_game_state.stats.max_score, str, sizeof(str));
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Most Played Hand", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    graphics_draw_text_center(font_small, g_poker_hand_names[g_game_state.stats.most_played_poker_hand], x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Cards Played", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "%d", g_game_state.stats.cards_played);
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Cards Discarded", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "%d", g_game_state.stats.cards_discarded);
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Cards Purchased", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "%d", g_game_state.stats.cards_purchased);
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 22.0f;
-    graphics_draw_solid_quad(x + 6.0f, y - 6.0f, END_GAME_WIDTH - 12.0f, 20.0f, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH / 2.0f), y - 2.0f, (END_GAME_WIDTH / 2.0f) - 14.0f, 12.0f, COLOR_DARK_GREY);
-    graphics_draw_text_center(font_small, "Times Rerolled", x + 58.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    sprintf(str, "%d", g_game_state.stats.times_rerolled);
-    graphics_draw_text_center(font_small, str, x + (END_GAME_WIDTH / 2.0f) + 54.0f, y + 4.0f, 1.0f, COLOR_WHITE);
-    y += 30.0f;
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH - 100.0f) / 2.0f - 2.0f, y - 6.0f - 2.0f, 100.0f + 4.0f, 24.0f, COLOR_WHITE);
-    graphics_draw_solid_quad(x + (END_GAME_WIDTH - 100.0f) / 2.0f, y - 6.0f, 100.0f, 20.0f, COLOR_RED_BUTTON);
-    graphics_draw_text_center(font_small, "Start New Game", x + (END_GAME_WIDTH / 2.0f), y + 4.0f, 1.0f, COLOR_WHITE);
+    game_draw_stat_row(x + half + 3.0f, y, half - 9.0f, "Round", str, UI_FILTER);
+
+    for (int i = 0; i < 6; i++)
+    {
+        y += 22.0f;
+        switch (i)
+        {
+            case 0: format_score(g_game_state.stats.max_score, str, sizeof(str)); break;
+            case 1: snprintf(str, sizeof(str), "%s", g_poker_hand_names[g_game_state.stats.most_played_poker_hand]); break;
+            case 2: sprintf(str, "%d", g_game_state.stats.cards_played); break;
+            case 3: sprintf(str, "%d", g_game_state.stats.cards_discarded); break;
+            case 4: sprintf(str, "%d", g_game_state.stats.cards_purchased); break;
+            case 5: sprintf(str, "%d", g_game_state.stats.times_rerolled); break;
+        }
+        game_draw_stat_row(x + 6.0f, y, END_GAME_WIDTH - 12.0f, labels[i], str, i == 0 ? UI_RED : COLOR_WHITE);
+    }
+
+    y += 28.0f;
+    if (you_win)
+    {
+        // create_UIBox_win: "New Run" beside "Endless Mode"
+        game_draw_prompt_button(x + 8.0f, y, half - 12.0f, 20.0f, GAMEPAD_UI_CROSS, "New Run", UI_RED);
+        game_draw_prompt_button(x + half + 4.0f, y, half - 12.0f, 20.0f, GAMEPAD_UI_CIRCLE, "Endless Mode", UI_BLUE);
+    }
+    else
+    {
+        game_draw_prompt_button(x + (END_GAME_WIDTH - 100.0f) / 2.0f, y, 100.0f, 20.0f, GAMEPAD_UI_CROSS, "New Run", UI_RED);
+    }
 }
 
 void game_draw_you_win_panel()
 {
-    game_draw_end_game_info("YOU WIN", COLOR_LIGHT_BLUE);
+    game_draw_end_game_info("YOU WIN!", COLOR_LIGHT_BLUE, true);
 }
 
 void game_draw_game_over_panel()
 {
-    game_draw_end_game_info("GAME OVER", COLOR_LIGHT_RED);
+    game_draw_end_game_info("GAME OVER", COLOR_LIGHT_RED, false);
 }
 
 void game_draw_ingame()
@@ -1491,6 +2004,7 @@ void game_draw_ingame()
     {
         case GAME_SUBSTAGE_INGAME_PICK_HAND:
         {
+            game_draw_boss_banner();
             game_draw_ingame_hand();
             break;
         }
@@ -1522,56 +2036,104 @@ void game_draw_blind_select()
 
     game_draw_deck();
 
-    int x = 106;
-    for(int i = 0; i < 3; i++)
+    static float reward_label_w = -1.0f;
+    if (reward_label_w < 0.0f) reward_label_w = graphics_get_text_width(font_small, "Reward: ");
+
+    for (int i = 0; i < 3; i++)
     {
-        graphics_set_no_texture();
-
-        int y = 90;
-
         struct BlindType *blind_type = &g_game_state.current_blinds[i];
+        bool current = i == g_game_state.blind;
+        float x = 102.0f + 105.0f * i;
+        float y = current ? 90.0f : 92.0f;
+        const float w = 102.0f;
+        float cx = x + w / 2.0f;
+        uint32_t blind_dark = ui_mix(blind_type->color, UI_BLACK, 0.4f);
+        // Small/Big carry the tag their skip gives; a passed blind has nothing left to skip.
+        bool skippable = !blind_type->boss && i < 2 && i >= g_game_state.blind;
 
-        if (i == g_game_state.blind && g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_BLIND)
+        draw_ui_rect(x - 2.0f, y - 2.0f, w + 4.0f, SCREEN_HEIGHT - y + 8.0f, 5.0f, current ? blind_type->color : UI_L_BLACK);
+        draw_ui_rect(x, y, w, SCREEN_HEIGHT - y + 6.0f, 4.0f, ui_darken(UI_BLACK, 0.1f));
+
+        const char *state = current ? "Select" : (i < g_game_state.blind ? "Defeated" : "Upcoming");
+        draw_ui_button(x + 6.0f, y + 4.0f, w - 12.0f, 14.0f, current ? UI_ORANGE : UI_GREY,
+            current && g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_BLIND);
+        graphics_draw_text_center(font_big, state, cx, y + 11.0f, 1.0f, COLOR_WHITE);
+
+        draw_ui_box(x + 3.0f, y + 21.0f, w - 6.0f, 14.0f, blind_type->color);
+        graphics_draw_text_center(font_big, game_util_get_blind_name(i), cx, y + 28.0f, 1.0f, COLOR_WHITE);
+
+        game_draw_blind_chip(blind_type, cx - 9.0f, y + 38.0f, 18.0f);
+
+        // Up to 4 wrapped lines: the boss effect, or for Small/Big the description of the tag
+        // (Small/Big have no blind text, and there is no hover on the PSP to show the tag popup);
+        // a tag text that needs more than 3 lines shows the tag name instead.
+        static struct {
+            int blind_type, tag_type, orbital_hand, ox_hand, lines;
+            bool skippable, valid;
+            char desc[128];
+        } desc_cache[3];
+        int tag_t = skippable ? g_game_state.blind_tags[i].type : -1;
+        int orb_h = skippable ? g_game_state.blind_tags[i].orbital_hand : -1;
+        int ox_h = g_game_state.blind_state.ox_most_played_hand;
+        if (!desc_cache[i].valid || desc_cache[i].blind_type != blind_type->type ||
+            desc_cache[i].skippable != skippable || desc_cache[i].tag_type != tag_t ||
+            desc_cache[i].orbital_hand != orb_h || desc_cache[i].ox_hand != ox_h)
         {
-            graphics_draw_quad(x - 2, y - 2, 94, SCREEN_HEIGHT - 88, 0, 0, 0, 0, COLOR_WHITE);
+            if (skippable) game_get_tag_description(&g_game_state.blind_tags[i], desc_cache[i].desc, sizeof(desc_cache[i].desc));
+            else game_get_blind_description(blind_type, desc_cache[i].desc, sizeof(desc_cache[i].desc));
+            desc_cache[i].lines = game_draw_wrapped_text_center(desc_cache[i].desc, cx, 0.0f, w - 6.0f, 12.0f, 0, false);
+            if (skippable && desc_cache[i].lines > 3)
+            {
+                snprintf(desc_cache[i].desc, sizeof(desc_cache[i].desc), "%s", g_tag_defs[tag_t].name);
+                desc_cache[i].lines = game_draw_wrapped_text_center(desc_cache[i].desc, cx, 0.0f, w - 6.0f, 12.0f, 0, false);
+            }
+            desc_cache[i].blind_type = blind_type->type;
+            desc_cache[i].skippable = skippable;
+            desc_cache[i].tag_type = tag_t;
+            desc_cache[i].orbital_hand = orb_h;
+            desc_cache[i].ox_hand = ox_h;
+            desc_cache[i].valid = true;
         }
+        float desc_y = desc_cache[i].lines >= 4 ? y + 62.5f : y + 66.0f;
+        float desc_lh = desc_cache[i].lines >= 4 ? 12.0f : 12.5f;
+        game_draw_wrapped_text_center(desc_cache[i].desc, cx, desc_y, w - 6.0f, desc_lh, skippable ? UI_JOKER_GREY : COLOR_WHITE, true);
 
-        graphics_draw_quad(x-2, y-2, 90+4, SCREEN_HEIGHT - 90 + 2, 0, 0, 0, 0, blind_type->color);
-        graphics_draw_quad(x, y, 90, SCREEN_HEIGHT - 90, 0, 0, 0, 0, COLOR_DARK_GREY);
-
-        y += 10;
-        graphics_draw_text(font_small, game_util_get_blind_name(i), x + 2, y, 1.0f, COLOR_WHITE);
-
-        y += 12;
-        int tex_blind_chips_x = 0;
-        int tex_blind_chips_y = 0;
-        tex_blind_chips_x = blind_type->u / 15;
-        tex_blind_chips_y = blind_type->v / 15;
-        graphics_set_texture(tex_blind_chips[tex_blind_chips_x][tex_blind_chips_y], GRAPHICS_TEXTURE_FILTER_LINEAR);
-        graphics_draw_rotated_quad(
-            x+106/4, y, BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT,
-            1 + (blind_type->u  - tex_blind_chips_x * 15) * (BLIND_CHIP_WIDTH + 2),
-            1 + (blind_type->v - tex_blind_chips_y * 15) * (BLIND_CHIP_HEIGHT + 2),
-            BLIND_CHIP_WIDTH, BLIND_CHIP_HEIGHT, COLOR_WHITE, 0.0f);
-
-        y += 40;
-        // sprintf(str, "%s", blind_type->description);
-        // graphics_draw_text(font_small, str, x + 2, y, 1.0f, COLOR_WHITE);
-
-        // y += 20;
-        graphics_draw_text(font_small, "Score at least", x + 2, y, 1.0f, COLOR_WHITE);
-
-        y += 10;
+        draw_ui_rect(x + 2.0f, y + 108.0f, w - 4.0f, 36.0f, 3.0f, blind_dark);
+        graphics_draw_text_center(font_small, "Score at least", cx, y + 115.5f, 1.0f, COLOR_WHITE);
         format_score(game_util_get_blind_score(i), str, sizeof(str));
-        graphics_draw_text(font_small, str, x + 2, y, 1.0f, COLOR_LIGHT_RED);
+        game_draw_number(str, cx, y + 132.5f, w - 8.0f, UI_RED);
 
-        if (i != g_game_state.blind)
+        int reward = MIN(challenge_blind_reward(challenge_active(), i, blind_type->cash_out_blind), (int)sizeof(str) - 1);
+        if (reward <= 5)
         {
-            graphics_set_no_texture();
-            graphics_draw_quad(x, 90, 90, SCREEN_HEIGHT - 90, 0, 0, 0, 0, 0xAA666666);
+            memset(str, '$', reward);
+            str[reward] = '\0';
+        }
+        else
+        {
+            sprintf(str, "$%d", reward);
+        }
+        float val_w = graphics_get_text_width(font_small, str);
+        float reward_w = reward_label_w + val_w;
+        graphics_draw_text(font_small, "Reward: ", cx - reward_w / 2.0f, y + 147.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text(font_small, str, cx + reward_w / 2.0f - val_w, y + 147.0f, 1.0f, UI_MONEY);
+
+        if (skippable)
+        {
+            // create_UIBox_blind_tag: the tag sprite beside a "Skip Blind" button (TRIANGLE)
+            float row = y + 161.0f;
+            game_draw_tag_icon(g_game_state.blind_tags[i].type, x + 3.0f, row, 15.0f, COLOR_WHITE);
+            draw_ui_button(x + 20.0f, row, w - 23.0f, 15.0f, current ? UI_RED : UI_GREY, false);
+            graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
+            graphics_draw_quad(x + 22.0f, row + 1.5f, 12.0f, 12.0f,
+                g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].x, g_gamepad_ui_text_coords[GAMEPAD_UI_TRIANGLE].y, 32, 32, COLOR_WHITE);
+            graphics_draw_text_center(font_small, "Skip Blind", x + 34.0f + (w - 36.0f) / 2.0f, row + 7.5f, 1.0f, COLOR_WHITE);
         }
 
-        x += 108;
+        if (!current)
+        {
+            draw_ui_rect(x - 2.0f, y - 2.0f, w + 4.0f, SCREEN_HEIGHT - y + 8.0f, 5.0f, 0x70000000);
+        }
     }
 
     game_draw_top_jokers();
@@ -1599,8 +2161,8 @@ void game_draw_offscreen_deck_info()
 {
     graphics_set_offscreen_render_target();
 
-    graphics_draw_solid_quad(0, 0, DRAW_DECK_INFO_WIDTH, DRAW_DECK_INFO_HEIGHT, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(2, 2, DRAW_DECK_INFO_WIDTH - 4.0f, DRAW_DECK_INFO_HEIGHT - 4.0f, COLOR_DARK_GREY);
+    graphics_draw_solid_quad(0, 0, DRAW_DECK_INFO_WIDTH, DRAW_DECK_INFO_HEIGHT, UI_L_BLACK);
+    graphics_draw_solid_quad(2, 2, DRAW_DECK_INFO_WIDTH - 4.0f, DRAW_DECK_INFO_HEIGHT - 4.0f, UI_BLACK);
 
     for (int i = 0; i < 4; i++)
     {
@@ -1758,37 +2320,37 @@ void game_draw_deck_info()
     graphics_set_texture(-2, 0);
     graphics_draw_quad(left, top, DRAW_DECK_INFO_WIDTH, DRAW_DECK_INFO_HEIGHT, 0, 0, DRAW_DECK_INFO_WIDTH, DRAW_DECK_INFO_HEIGHT, COLOR_WHITE);
 
-    graphics_draw_solid_quad(left + 4.0f, top + 6.0f, 80.0f, 14.0f, COLOR_DARK_GREY_2);
+    graphics_draw_solid_quad(left + 4.0f, top + 5.0f, 82.0f, 16.0f, COLOR_DARK_GREY_2);
     if (g_game_state.deck_info.partial)
     {
-        graphics_draw_text_center(font_small, "Remaining", left + 35.0f, top + 7.0f + 6.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text_center(font_small, "Remaining", left + 36.5f, top + 13.0f, 1.0f, COLOR_WHITE);
     }
     else
     {
-        graphics_draw_text_center(font_small, "Full", left + 35.0f, top + 7.0f + 6.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text_center(font_small, "Full", left + 36.5f, top + 13.0f, 1.0f, COLOR_WHITE);
     }
     graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_quad(left + 4.0f + 60.0f, top + 5.0f, 18.0f, 18.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].y, 32, 32, COLOR_WHITE);
+    graphics_draw_quad(left + 69.0f, top + 6.0f, 14.0f, 14.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].y, 32, 32, COLOR_WHITE);
 
-    graphics_draw_solid_quad(left + 4.0f, top + 4.0f + 20.0f, 80.0f, 14.0f, COLOR_DARK_GREY_2);
+    graphics_draw_solid_quad(left + 4.0f, top + 24.0f, 82.0f, 16.0f, COLOR_DARK_GREY_2);
     if (g_game_state.deck_info.effective)
     {
-        graphics_draw_text_center(font_small, "Effective", left + 35.0f, top + 20.0f + 4.0f + 7.0f, 1.0f, COLOR_LIGHT_BLUE);
+        graphics_draw_text_center(font_small, "Effective", left + 36.5f, top + 32.0f, 1.0f, COLOR_LIGHT_BLUE);
     }
     else
     {
-        graphics_draw_text_center(font_small, "Base", left + 35.0f, top + 20.0f + 4.0f + 7.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text_center(font_small, "Base", left + 36.5f, top + 32.0f, 1.0f, COLOR_WHITE);
     }
     graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
-    graphics_draw_quad(left + 4.0f + 60.0f, top + 5.0f + 18.0f, 18.0f, 18.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].y, 32, 32, COLOR_WHITE);
+    graphics_draw_quad(left + 69.0f, top + 25.0f, 14.0f, 14.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].y, 32, 32, COLOR_WHITE);
 
-    float suit_left = 60.0f;
-    float suit_top = 48.0f;
+    float suit_left = 59.0f;
+    float suit_top = 49.0f;
 
     int c = 0;
     for (int i = CARD_RANK_COUNT - 1; i >= 0; i--, c++)
     {
-        graphics_draw_solid_quad(left + suit_left - 7.0f, top + suit_top - 6.0f + c * 14.0f, 14.0f, 12.0f, COLOR_DARK_GREY_2);
+        graphics_draw_solid_quad(left + suit_left - 9.0f, top + suit_top - 6.5f + c * 14.0f, 18.0f, 13.0f, COLOR_DARK_GREY_2);
         graphics_draw_text_center(font_small, g_short_rank_name[i], left + suit_left, top + suit_top + c * 14.0f, 1.0f, COLOR_LIGHT_GREY);
         if (g_game_state.deck_info.effective)
         {
@@ -1798,7 +2360,7 @@ void game_draw_deck_info()
         {
             sprintf(str, "%d", g_game_state.deck_info.rank_count[i]);
         }
-        graphics_draw_text_center(font_small, str, left + suit_left + 18.0f, top + suit_top + c * 14.0f, 1.0f, g_game_state.deck_info.effective ? COLOR_LIGHT_BLUE : COLOR_WHITE);
+        graphics_draw_text_center(font_small, str, left + suit_left + 19.0f, top + suit_top + c * 14.0f, 1.0f, g_game_state.deck_info.effective ? COLOR_LIGHT_BLUE : COLOR_WHITE);
     }
 
     float other_left = 8.0f;
@@ -1825,7 +2387,7 @@ void game_draw_deck_info()
             else if (i == 1) { sprintf(str, "%d", g_game_state.deck_info.number_count); }
             else { sprintf(str, "%d", g_game_state.deck_info.suit_count[i - 2]); }
         }
-        graphics_draw_text_center(font_small, str, left + other_left + 32.0f, top + other_top + i * 28.0f + 9.0f, 1.0f, g_game_state.deck_info.effective ? COLOR_LIGHT_BLUE : COLOR_WHITE);
+        graphics_draw_text_center(font_small, str, left + other_left + 31.0f, top + other_top + i * 28.0f + 9.0f, 1.0f, g_game_state.deck_info.effective ? COLOR_LIGHT_BLUE : COLOR_WHITE);
     }
 
     if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_DECK_INFO_CARD)
@@ -1841,122 +2403,221 @@ void game_draw_deck_info()
         game_draw_card_hint(&g_game_state.deck_info.current_card);
     }
 
-    if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_DECK_INFO_CLOSE)
-    {
-        graphics_draw_solid_quad((SCREEN_WIDTH - 50.0f) / 2.0f - 2.0f, 237.0f - 2.0f, 50.0f + 4.0f, 15.0f + 4.0f, COLOR_WHITE);
-    }
-    graphics_draw_solid_quad((SCREEN_WIDTH - 50.0f) / 2.0f, 237.0f, 50.0f, 15.0f, COLOR_RED_BUTTON);
-    graphics_draw_text_center(font_small, "Close", (SCREEN_WIDTH) / 2.0f, 244.0f, 1.0f, COLOR_WHITE);
+    draw_ui_button((SCREEN_WIDTH - 56.0f) / 2.0f, 237.0f, 56.0f, 16.0f, UI_ORANGE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_DECK_INFO_CLOSE);
+    graphics_draw_text_center(font_big, "Back", SCREEN_WIDTH / 2.0f, 245.0f, 1.0f, COLOR_WHITE);
 
+}
+
+#define RUN_INFO_W 344.0f
+#define RUN_INFO_H 254.0f
+
+static void game_draw_run_info_hands(float left, float top)
+{
+    char str[16];
+    for (int i = 1; i < GAME_POKER_HAND_COUNT; i++)
+    {
+        float row = top + 24.0f + 17.5f * (i - 1);
+        draw_ui_rect(left + 4.0f, row, RUN_INFO_W - 8.0f, 15.0f, 3.0f, UI_L_BLACK);
+        draw_ui_rect(left + 6.0f, row + 1.0f, 42.0f, 13.0f, 3.0f, COLOR_WHITE);
+        sprintf(str, "lvl.%d", g_game_state.poker_hand_level[i]);
+        graphics_draw_text_center(font_small, str, left + 27.0f, row + 7.5f, 1.0f, UI_TEXT_DARK);
+
+        graphics_draw_text(font_big, g_poker_hand_names[i], left + 54.0f, row + 2.0f, 1.0f, COLOR_WHITE);
+
+        draw_ui_rect(left + 170.0f, row + 1.0f, 52.0f, 13.0f, 3.0f, UI_BLUE);
+        sprintf(str, "%d", g_game_state.poker_hand_base_chips[i]);
+        graphics_draw_text_center(font_big, str, left + 196.0f, row + 7.5f, 1.0f, COLOR_WHITE);
+        graphics_draw_text_center(font_big, "X", left + 229.0f, row + 7.5f, 1.0f, UI_RED);
+        draw_ui_rect(left + 236.0f, row + 1.0f, 52.0f, 13.0f, 3.0f, UI_RED);
+        sprintf(str, "%d", g_game_state.poker_hand_base_mult[i]);
+        graphics_draw_text_center(font_big, str, left + 262.0f, row + 7.5f, 1.0f, COLOR_WHITE);
+
+        sprintf(str, "#%d", g_game_state.stats.poker_hands_played[i]);
+        graphics_draw_text_center(font_small, str, left + 314.0f, row + 7.5f, 1.0f, UI_FILTER);
+    }
+}
+
+// G.UIDEF.current_blinds: this ante's three blinds with chip, target, reward and the boss
+// effect (or the tag a Small/Big skip gives).
+static void game_draw_run_info_blinds(float left, float top)
+{
+    char str[24];
+    static float reward_w = -1.0f;
+    if (reward_w < 0.0f) reward_w = graphics_get_text_width(font_small, "Reward:");
+    for (int i = 0; i < 3; i++)
+    {
+        struct BlindType *blind_type = &g_game_state.current_blinds[i];
+        float row = top + 24.0f + 69.0f * i;
+        draw_ui_rect(left + 4.0f, row, RUN_INFO_W - 8.0f, 66.0f, 4.0f, i == g_game_state.blind ? blind_type->color : UI_L_BLACK);
+        draw_ui_rect(left + 6.0f, row + 2.0f, RUN_INFO_W - 12.0f, 62.0f, 3.0f, ui_darken(UI_BLACK, 0.1f));
+
+        game_draw_blind_chip(blind_type, left + 10.0f, row + 17.0f, 32.0f);
+
+        draw_ui_box(left + 48.0f, row + 4.0f, 104.0f, 14.0f, blind_type->color);
+        graphics_draw_text_center(font_big, game_util_get_blind_name(i), left + 100.0f, row + 11.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text(font_small, "Score at least", left + 48.0f, row + 21.0f, 1.0f, COLOR_WHITE);
+        format_score(game_util_get_blind_score(i), str, sizeof(str));
+        graphics_draw_text(font_big, str, left + 48.0f, row + 35.0f, 1.0f, UI_RED);
+        int reward = MIN(challenge_blind_reward(challenge_active(), i, blind_type->cash_out_blind), (int)sizeof(str) - 1);
+        if (reward <= 5)
+        {
+            memset(str, '$', reward);
+            str[reward] = 0;
+        }
+        else
+        {
+            sprintf(str, "$%d", reward);
+        }
+        graphics_draw_text(font_small, "Reward:", left + 48.0f, row + 49.0f, 1.0f, COLOR_WHITE);
+        graphics_draw_text(font_small, str, left + 51.0f + reward_w, row + 49.0f, 1.0f, UI_MONEY);
+
+        char desc[128];
+        float desc_y = row + 18.0f;
+        if (!blind_type->boss && i < 2)
+        {
+            game_draw_tag_icon(g_game_state.blind_tags[i].type, left + 162.0f, row + 4.0f, 18.0f, COLOR_WHITE);
+            graphics_draw_text(font_big, g_tag_defs[g_game_state.blind_tags[i].type].name, left + 184.0f, row + 7.0f, 1.0f, UI_FILTER);
+            game_get_tag_description(&g_game_state.blind_tags[i], desc, sizeof(desc));
+            desc_y = row + 29.0f;
+        }
+        else
+        {
+            game_get_blind_description(blind_type, desc, sizeof(desc));
+        }
+        game_draw_wrapped_text_center(desc, left + 248.0f, desc_y, 166.0f, 12.5f, COLOR_WHITE, true);
+    }
+}
+
+// G.UIDEF.used_vouchers: every redeemed voucher, in voucher order, as small cards.
+static void game_draw_run_info_vouchers(float left, float top)
+{
+    const float w = 33.0f, h = 45.0f;
+    int n = 0;
+    for (int type = 0; type < VOUCHER_TYPE_COUNT; type++)
+    {
+        if (!voucher_is_owned(&g_game_state, type)) continue;
+        float x = left + 16.0f + (n % 8) * 39.0f;
+        float y = top + 28.0f + (n / 8) * 50.0f;
+        int u, v;
+        game_bind_voucher(type, &u, &v);
+        graphics_draw_quad(x + 1.0f, y + 2.0f, w, h, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, CARD_SHADOW_COLOR);
+        graphics_draw_quad(x, y, w, h, u, v, TEXTURE_CARD_WIDTH, TEXTURE_CARD_HEIGHT, COLOR_WHITE);
+        n++;
+    }
+    if (n == 0)
+    {
+        graphics_draw_text_center(font_small, "No Vouchers redeemed this run", SCREEN_WIDTH / 2.0f, top + 115.0f, 1.0f, UI_JOKER_GREY);
+    }
 }
 
 void game_draw_run_info()
 {
-    float left = (SCREEN_WIDTH - DRAW_RUN_INFO_WIDTH) / 2.0f;
-    float top = (SCREEN_HEIGHT - DRAW_RUN_INFO_HEIGHT) / 2.0f;
+    static const char *tabs[3] = { "Poker Hands", "Blinds", "Vouchers" };
+    float left = (SCREEN_WIDTH - RUN_INFO_W) / 2.0f;
+    float top = (SCREEN_HEIGHT - RUN_INFO_H) / 2.0f;
+    int tab = CLAMP(g_run_info_tab, 0, 2);
 
-    graphics_draw_solid_quad(left, top, DRAW_RUN_INFO_WIDTH, DRAW_RUN_INFO_HEIGHT, COLOR_DARK_GREY_2);
-    graphics_draw_solid_quad(left + 2, top + 2, DRAW_RUN_INFO_WIDTH - 4.0f, DRAW_RUN_INFO_HEIGHT - 4.0f, COLOR_DARK_GREY);
+    game_draw_panel(left, top, RUN_INFO_W, RUN_INFO_H);
 
-    graphics_draw_text_center(font_big, "Poker Hands", SCREEN_WIDTH / 2.0f, top + 12.0f, 1.0f, COLOR_WHITE);
-
-    float y = 8.0f;
-    char str[16];
-    top += 20.0f;
-    for (int i = 1; i < GAME_POKER_HAND_COUNT; i++)
+    // create_tabs: L / R cycle the tab row, the chosen tab is the red one
+    const float tab_w = 94.0f, tab_y = top + 5.0f;
+    float tabs_x = SCREEN_WIDTH / 2.0f - 1.5f * tab_w - 4.0f;
+    graphics_set_texture(tex_gamepad_ui, GRAPHICS_TEXTURE_FILTER_LINEAR);
+    graphics_draw_quad(tabs_x - 21.0f, tab_y - 1.0f, 17.0f, 17.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_LEFT_TRIGGER].y, 32, 32, COLOR_WHITE);
+    graphics_draw_quad(tabs_x + 3.0f * (tab_w + 4.0f) + 1.0f, tab_y - 1.0f, 17.0f, 17.0f, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].x, g_gamepad_ui_text_coords[GAMEPAD_UI_RIGHT_TRIGGER].y, 32, 32, COLOR_WHITE);
+    for (int i = 0; i < 3; i++)
     {
-        graphics_draw_solid_quad(left + 4.0f, top + y - 2.0f, 304.0f, 12.0f, COLOR_LIGHT_GREY);
-
-        graphics_draw_solid_quad(left + 179.0f, top + y - 2.0f, 92.0f, 12.0f, COLOR_DARK_GREY_2);
-        graphics_draw_solid_quad(left + 180.0f, top + y - 1.0f, 40.0f, 10.0f, COLOR_LIGHT_BLUE);
-        graphics_draw_solid_quad(left + 230.0f, top + y - 1.0f, 40.0f, 10.0f, COLOR_LIGHT_RED);
-
-        graphics_draw_solid_quad(left + 285.0f, top + y - 1.0f, 20.0f, 10.0f, COLOR_DARK_GREY_2);
-
-        graphics_draw_text_center(font_small, "Lvl.", left + 20.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-
-        sprintf(str, "%d", g_game_state.poker_hand_level[i]);
-        graphics_draw_text_center(font_small, str, left + 40.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-
-        graphics_draw_text_center(font_small, g_poker_hand_names[i], left + 110.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-
-        sprintf(str, "%d", g_game_state.poker_hand_base_chips[i]);
-        graphics_draw_text_center(font_small, str, left + 200.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-
-        graphics_draw_text_center(font_small, "x", left + 226.0f, top + y + 4.0f, 1.0f, COLOR_LIGHT_RED);
-
-        sprintf(str, "%d", g_game_state.poker_hand_base_mult[i]);
-        graphics_draw_text_center(font_small, str, left + 250.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-
-        graphics_draw_text_center(font_small, "#", left + 280.0f, top + y + 4.0f, 1.0f, COLOR_WHITE);
-        sprintf(str, "%d", g_game_state.stats.poker_hands_played[i]);
-        graphics_draw_text_center(font_small, str, left + 295.0f, top + y + 4.0f, 1.0f, COLOR_TEXT_ORANGE);
-
-        y += 17.0f;
+        float tx = tabs_x + i * (tab_w + 4.0f);
+        draw_ui_box(tx, tab_y, tab_w, 15.0f, i == tab ? UI_RED : UI_L_BLACK);
+        graphics_draw_text_center(i == tab ? font_big : font_small, tabs[i], tx + tab_w / 2.0f, tab_y + 7.5f, 1.0f, COLOR_WHITE);
     }
 
-    if (g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_RUN_INFO_CLOSE)
+    switch (tab)
     {
-        graphics_draw_solid_quad((SCREEN_WIDTH - 50.0f) / 2.0f - 2.0f, 240.0f - 2.0f, 50.0f + 4.0f, 15.0f + 4.0f, COLOR_WHITE);
+        case 0: game_draw_run_info_hands(left, top); break;
+        case 1: game_draw_run_info_blinds(left, top); break;
+        case 2: game_draw_run_info_vouchers(left, top); break;
     }
-    graphics_draw_solid_quad((SCREEN_WIDTH - 50.0f) / 2.0f, 240.0f, 50.0f, 15.0f, COLOR_RED_BUTTON);
-    graphics_draw_text_center(font_small, "Close", (SCREEN_WIDTH) / 2.0f, 247.0f, 1.0f, COLOR_WHITE);
+
+    float back_y = top + RUN_INFO_H - 19.0f;
+    draw_ui_button((SCREEN_WIDTH - 56.0f) / 2.0f, back_y, 56.0f, 15.0f, UI_ORANGE, g_game_state.input_focused_zone == INPUT_FOCUSED_ZONE_RUN_INFO_CLOSE);
+    graphics_draw_text_center(font_big, "Back", SCREEN_WIDTH / 2.0f, back_y + 7.5f, 1.0f, COLOR_WHITE);
 }
-
-uint64_t last_tick = 0;
-uint32_t tick_res = 0;
-float curr_ms = 1.0f;
-float curr_fps = 0.0f;
-int g_frame_count;
 
 void game_draw_debug_info()
 {
     g_time++;
-
-    if (last_tick == 0) { sceRtcGetCurrentTick(&last_tick); }
-    if (tick_res == 0) { tick_res = sceRtcGetTickResolution(); }
-
-    g_frame_count++;
-
-    uint64_t curr_tick;
-	sceRtcGetCurrentTick(&curr_tick);
-
-    if ((curr_tick-last_tick) >= tick_res)
-    {
-        curr_fps = 1.0f / curr_ms;
-
-        double time_span = ((curr_tick-last_tick)) / (float)tick_res;
-        curr_ms = time_span / g_frame_count;
-        g_frame_count = 0;
-        sceRtcGetCurrentTick(&last_tick);
-    }
-
-    #ifdef DEBUG
-    char str[32];
-    sprintf(str, "FPS: %0.2f", curr_fps);
-    graphics_draw_text(font_small, str, 400, 0, 1.0f, COLOR_WHITE);
-    {
-        extern SceCtrlData g_pad;
-        sprintf(str, "PAD: %08X", g_pad.Buttons);
-        graphics_draw_text(font_small, str, 370, 8, 1.0f, COLOR_WHITE);
-        sprintf(str, "EV: %d", g_automated_event_stack_pos);
-        graphics_draw_text(font_small, str, 370, 16, 1.0f, COLOR_WHITE);
-    }
-    if (g_settings.audio)
-    {
-        sprintf(str, "audio w read: %d", g_debug_info.audio_wait_read);
-        graphics_draw_text(font_small, str, 370, 8, 1.0f, COLOR_WHITE);
-        sprintf(str, "audio w write: %d", g_debug_info.audio_wait_write);
-        graphics_draw_text(font_small, str, 364, 16, 1.0f, COLOR_WHITE);
-    }
-    #endif
+#ifdef DEBUG
+    draw_ui_debug_overlay();
+#endif
 }
 
-void game_draw()
+// ease_background_colour_blind (common_events.lua): new/special colour + contrast per state,
+// expanded like ease_background_colour into the shader's C (colour_1), L (colour_2), D (colour_3).
+static void game_draw_background()
 {
-    graphics_begin_draw();
+    struct BlindType *blind = &g_game_state.current_blinds[g_game_state.blind];
+    uint32_t new_colour = UI_BLIND_SMALL;
+    uint32_t special = 0;
+    float contrast = 1.0f;
 
-    graphics_clear(COLOR_BACKGROUND);
+    bool in_booster = g_game_state.stage == GAME_STAGE_SHOP &&
+        (g_game_state.sub_stage == GAME_SUBSTAGE_SHOP_BOOSTER_HAND || g_game_state.sub_stage == GAME_SUBSTAGE_SHOP_BOOSTER_NO_HAND);
+    if (in_booster)
+    {
+        switch (g_game_state.shop.opened_booster.type)
+        {
+            case BOOSTER_PACK_TYPE_ARCANA:    new_colour = UI_PURPLE; special = ui_darken(UI_BLACK, 0.2f); contrast = 1.5f; break;
+            case BOOSTER_PACK_TYPE_SPECTRAL:  new_colour = UI_SPECTRAL; special = ui_darken(UI_BLACK, 0.2f); contrast = 2.0f; break;
+            case BOOSTER_PACK_TYPE_STANDARD:  new_colour = ui_darken(UI_BLACK, 0.2f); special = UI_RED; contrast = 3.0f; break;
+            case BOOSTER_PACK_TYPE_BUFFOON:   new_colour = UI_FILTER; special = UI_BLACK; contrast = 2.0f; break;
+            case BOOSTER_PACK_TYPE_CELESTIAL: new_colour = UI_BLACK; contrast = 3.0f; break;
+        }
+    }
+    else if (blind->showdown)
+    {
+        draw_ui_background(UI_RED, UI_BLUE, ui_darken(UI_BLACK, 0.4f), 3.0f, g_time);
+        return;
+    }
+    else if (blind->boss)
+    {
+        new_colour = ui_lighten(ui_mix(blind->color, UI_BLACK, 0.3f), 0.1f);
+        special = blind->color;
+        contrast = 2.0f;
+    }
+
+    uint32_t c = special ? special : ui_scale(new_colour, 0.9f);
+    uint32_t l = ui_scale(new_colour, 1.3f);
+    uint32_t d = ui_scale(new_colour, special ? 0.4f : 0.7f);
+    draw_ui_background(c, l, d, contrast, g_time);
+}
+
+static void game_draw_reorder_hints(void)
+{
+    if (g_game_state.sub_stage == GAME_SUBSTAGE_DECK_INFO ||
+        g_game_state.sub_stage == GAME_SUBSTAGE_RUN_INFO ||
+        g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_LOST_END ||
+        g_game_state.sub_stage == GAME_SUBSTAGE_INGAME_WON_END)
+    {
+        return;
+    }
+
+    // Only while a card is held: every gameplay screen keeps live HUD (Run Info, Sort, Skip Blind,
+    // deck count) in the bottom 20 px, and a pick-up locks all of it until Drop/Cancel.
+    if (g_game_state.moving_card)
+    {
+        static const struct UiPrompt moving_prompts[] = {
+            { { UI_ICON_LEFT, UI_ICON_RIGHT }, "Move" },   // unused slots zero-fill to UI_ICON_NONE
+            { { UI_ICON_CROSS }, "Drop" },
+            { { UI_ICON_CIRCLE }, "Cancel" }
+        };
+        draw_ui_prompt_bar(moving_prompts, 3);
+    }
+}
+
+void game_draw_board(void)
+{
+    game_draw_background();
 
     switch (g_game_state.stage)
     {
@@ -1983,7 +2644,16 @@ void game_draw()
         game_draw_run_info();
     }
 
+    game_draw_reorder_hints();
+
     game_draw_debug_info();
+}
+
+void game_draw()
+{
+    graphics_begin_draw();
+
+    game_draw_board();
 
     graphics_end_draw();
 }

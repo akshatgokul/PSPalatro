@@ -82,14 +82,14 @@ int test_scoring(void)
         TEST_ASSERT_EQ_INT(scoring_played_card_repeats(&c, false, false, false, &src), 1);
     }
 
-    // ---------- Hanging Chad: first scoring card, 2 extra each ----------
+    // ---------- Hanging Chad: first scoring card, 1 extra each (balatro_src/game.lua:488) ----------
     {
         src = no_sources();
         src.hanging_chad = 1;
         struct Card c = make_card(CARD_RANK_9, 0, CARD_ENHANCEMENT_NONE, CARD_SEAL_NONE, false);
         TEST_ASSERT_EQ_INT(scoring_played_card_repeats(&c, true, false, false, &src), 3);
         TEST_ASSERT_EQ_INT(scoring_played_card_repeats(&c, false, false, false, &src), 1);
-        // two Chads: 4 extra
+        // two Chads: 4 extra (1.0.1f retriggers twice each)
         src.hanging_chad = 2;
         TEST_ASSERT_EQ_INT(scoring_played_card_repeats(&c, true, false, false, &src), 5);
     }
@@ -110,7 +110,7 @@ int test_scoring(void)
         src.hack = 1;              // +1 (rank 4)
         src.dusk = 1;              // +1 (final hand)
         src.sock_and_buskin = 1;   // +1 (face)
-        src.hanging_chad = 1;      // +2 (first card)
+        src.hanging_chad = 1;      // +2 (first card, 1.0.1f)
         src.seltzer_active = 1;    // +1
         // 1 + red(1) + hack(1) + dusk(1) + sock(1) + chad(2) + seltzer(1) = 8
         TEST_ASSERT_EQ_INT(scoring_played_card_repeats(&c, true, true, true, &src), 8);

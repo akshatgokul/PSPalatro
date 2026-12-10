@@ -27,6 +27,17 @@
 #include "core/cashout.h"
 #include "core/scoring.h"
 #include "core/save.h"
+#include "core/save_pack.h"
+#include "core/vouchers.h"
+#include "core/tags.h"
+#include "core/decks.h"
+#include "core/challenges.h"
+#include "core/stakes.h"
+#include "core/flow.h"
+#include "core/profile.h"
+#include "save_utility.h"
+#include "audio.h"
+#include "menu.h"
 
 #ifdef DEBUG
 #define DEBUG_PRINTF(...) printf(__VA_ARGS__)
@@ -101,6 +112,16 @@ void game_util_get_new_booster_pack(int *type, int *size);
 void game_util_get_joker_hint_value(struct Joker *joker, char *dst);
 void game_util_get_tarot_hint_value(struct Tarot *tarot, char *dst);
 bool game_util_can_tarot_be_used(int type);
+bool game_util_can_spectral_be_used(int type);
+int game_util_get_spectral_sell_price(struct Spectral *spectral);
+int game_util_get_spectral_buy_price(struct Spectral *spectral);
+int game_util_get_card_buy_price(struct Card *card);
+int game_util_get_voucher_buy_price();
+int game_util_get_first_shop_voucher_index();
+int game_util_get_shop_item_buy_price(int index);
+int game_util_get_shop_booster_buy_price(int index);
+int game_util_get_new_joker_type_of_rarity(int excluded_joker_types[], int excluded_joker_types_count, int rarity);
+struct DrawObject *game_util_get_consumable_draw(struct ConsumableItem *item);
 bool game_util_has_room_in_consumables();
 bool game_util_has_room_in_jokers();
 int game_util_get_card_original_chips(struct Card *card);
@@ -117,7 +138,6 @@ int game_util_get_hand_size();
 int game_util_get_hands();
 int game_util_get_discards();
 int game_util_get_shop_joker_edition();
-int game_util_get_random_booster_card_edition();
 
 // AUTOMATED EVENTS
 
@@ -146,7 +166,15 @@ int game_util_get_random_booster_card_edition();
 void automated_event_set(int event_id, int num_params, ...);
 void automated_event_push(int event_id, int num_params, ...);
 void automated_event_pop();
+void automated_event_clear();
 bool automated_event_run();
+
+bool game_is_busy(void);
+bool game_reorder_begin(int location, int index);
+bool game_reorder_step(int delta);
+bool game_reorder_confirm(void);
+bool game_reorder_cancel(void);
+void game_draw_board(void);
 
 bool game_init_load_file_values();
 
@@ -198,6 +226,8 @@ void game_set_initial_position(struct DrawObject *draw);
 
 void game_remove_card_from_played_hand(int index);
 void game_remove_card_from_full_deck(struct Card *card);
+void game_notify_card_destroyed(struct Card *card);   // Caino / Glass Joker growth
+void game_notify_cards_added(int count);               // Hologram growth
 void game_remove_invalid_cards_full_deck();
 
 struct Card *game_set_new_card();
@@ -207,6 +237,10 @@ void game_add_card_shuffled_to_current_deck(struct Card *card);
 void game_remove_joker(int index);
 
 bool game_buy_booster();
+bool game_buy_voucher();
+bool game_reroll_boss_blind();
+bool game_skip_blind();
+void game_finish_booster_pack();
 
 void game_set_object_off_screen(struct DrawObject *draw);
 
@@ -214,11 +248,30 @@ void game_discard_selected_cards();
 
 void game_increment_played_poker_hand(int poker_hand);
 
-void game_restart_game();
+// Run lifecycle (game.c)
+#define SAVE_FILE_NAME      "save.dat"
+#define PROFILE_FILE_NAME   "profile.dat"
+
+extern int g_run_info_tab;      // run info tab shown by the draw code: 0 poker hands, 1 blinds, 2 vouchers
+
+struct Profile *game_get_profile();
+void game_load_profile();
+void game_new_run(int deck, int stake, const char *seed);
+void game_new_challenge_run(int challenge, const char *seed);   // challenge = index into g_challenges; seed as game_new_run
+bool game_continue_run();
+bool game_has_save();
+bool game_save_checkpoint();
+void game_delete_save();
+void game_set_run_active(bool active);
+int game_autosave_on_exit();     // enum FlowSnapshot: NOW = written, WAIT = retry later, NO = not at a stable stage
 
 void game_add_card_to_hand(struct Card *card);
 
 void game_add_joker(struct Joker *joker);
+void game_add_new_joker(int type);
+void game_add_random_tarot_consumable();
+void game_add_random_spectral_consumable();
+void game_level_up_poker_hand(int poker_hand);
 
 // GAME INPUT
 
@@ -276,6 +329,8 @@ void game_init_draw_load_fonts();
 void game_draw_clear_loading(uint32_t color);
 void game_draw_loading_text(const char *text, uint32_t color, uint32_t back_color);
 void game_draw_offscreen_deck_info();
+int graphics_load_scaled_font(int font, int scale);
+void game_draw_card(struct Card *card, struct DrawObject *draw_override);
 
 #define EVENT_MOVE_CARD             0
 #define EVENT_ARRANGE_CARDS          1
@@ -301,9 +356,17 @@ struct Position
 
 void event_init();
 void event_run();
+void event_reset_score_sounds();
 int event_add(int type, int sub_type, int card_location, int card_index, float position_x, float position_y, int duration);
 int event_add_show_number(double number, int card_index, int card_location, int number_type, int duration);
 int event_add_show_number_joker(double number, int joker_index, int number_type, int duration);
+int event_add_show_text(int card_index, int card_location, int text_type, const char *text, int duration);
+int event_add_show_text_joker(int joker_index, int text_type, const char *text, int duration);
+void event_clear_popups(void);
+int event_popup_queue_count(void);
+void popup_layout_boxes(float *x, float *y, const float *w, const float *h, int count,
+                        float min_x, float max_x, float min_y, float max_y, float gap);
+void game_draw_score_number();
 int event_add_shake_joker(int joker_index, int duration);
 int event_add_shake_item(struct DrawObject *draw, int duration);
 int event_add_pop_joker(int joker_index, int duration);
@@ -315,11 +378,8 @@ int event_add_interpolate_value(float *value, float start_y, float end_y, int du
 void audio_init();
 void audio_end();
 void audio_update();
-int audio_load_ogg(char *filename);
-int audio_load_ogg_from_archive(char *filename);
-void audio_play_ogg(int ogg_id, float speed);
 void audio_stop();
-void audio_destroy_ogg(int ogg_id);
+void audio_set_save_dialog_active(bool active);
 
 
 // GRAPHICS
@@ -368,10 +428,22 @@ struct Image
 #define COLOR_SCORE_NUMBER_TEXT_MULT_MULT   COLOR_LIGHT_RED
 #define COLOR_SCORE_NUMBER_TEXT_MONEY       0xFF58B9F3
 
+// Extended text-popup badge types (extend SCORE_NUMBER_*)
+#define SCORE_NUMBER_TEXT_FILTER    10
+#define SCORE_NUMBER_TEXT_TAROT     11
+#define SCORE_NUMBER_TEXT_PLANET    12
+#define SCORE_NUMBER_TEXT_SPECTRAL  13
+#define SCORE_NUMBER_TEXT_RED       14
+#define SCORE_NUMBER_TEXT_MONEY     15
+#define SCORE_NUMBER_TEXT_BLUE      16
+
 void graphics_init();
 
 void setup_callbacks();
 int running();
+void callbacks_request_save();      // exit / suspend callbacks raise it; the main loop serves it (main.c)
+int callbacks_save_requested();
+void callbacks_save_finished();
 int graphics_load_small_font();
 int graphics_load_big_font();
 struct Image graphics_load_image_from_archive(const char *filename);
@@ -403,6 +475,9 @@ void graphics_show_loading_text(int font_tex, const char *text, float x, float y
 void graphics_set_offscreen_render_target();
 void graphics_unset_offscreen_render_target();
 void graphics_flush_quads();
+int graphics_load_ttf_font_from_archive(const char *filename, float pixel_height, bool shadow);
+float graphics_get_text_width(int font, const char *text);
+float graphics_get_formatted_text_width(int font, const char *text, void *item);
 
 extern bool g_freeze_cards;
 
@@ -414,6 +489,7 @@ extern bool g_freeze_cards;
 #define INPUT_BUTTON_CIRCLE         PSP_CTRL_CIRCLE
 #define INPUT_BUTTON_SQUARE         PSP_CTRL_SQUARE
 #define INPUT_BUTTON_TRIANGLE       PSP_CTRL_TRIANGLE
+#define INPUT_BUTTON_START          PSP_CTRL_START
 #define INPUT_BUTTON_LEFT_TRIGGER   PSP_CTRL_LTRIGGER
 #define INPUT_BUTTON_RIGHT_TRIGGER  PSP_CTRL_RTRIGGER
 

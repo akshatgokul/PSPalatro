@@ -18,6 +18,10 @@ enum RngStream
     RNG_STREAM_BLIND,        // boss blind selection
     RNG_STREAM_EVENT,        // in-round chance rolls
     RNG_STREAM_OTHER,        // everything else (shuffles, cosmetics, ...)
+    RNG_STREAM_VOUCHER,      // voucher pool picks
+    RNG_STREAM_TAG,          // tag pool picks & orbital hand rolls
+    RNG_STREAM_DECK,         // deck-specific rolls (Erratic)
+    RNG_STREAM_STAKE,        // stake sticker rolls (Eternal/Perishable/Rental)
     RNG_STREAM_COUNT
 };
 
