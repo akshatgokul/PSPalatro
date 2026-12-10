@@ -3,18 +3,8 @@
 PSP_MODULE_INFO("PSPalatro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
-#include "callbacks.c"
-#include "archive.c"
-#include "ini.c"
-#include "audio.c"
-#include "graphics.c"
-#include "input.c"
-#include "draw.c"
-#include "game_util.c"
-#include "entity_event.c"
-#include "automated_events.c"
-#include "game_input.c"
-#include "game.c"
+/* Modular build: each src file is compiled separately and linked
+ * (see Makefile OBJS). global.h declares the shared types/prototypes. */
 
 struct DebugInfo g_debug_info;
 

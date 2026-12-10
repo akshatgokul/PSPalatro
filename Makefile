@@ -5,7 +5,19 @@ PSPSDK=$(shell psp-config --pspsdk-path)
 PSPDIR=$(shell psp-config --psp-prefix)
 
 TARGET = pspalatro
-OBJS = src/main.o
+OBJS = src/main.o \
+       src/callbacks.o \
+       src/archive.o \
+       src/ini.o \
+       src/audio.o \
+       src/graphics.o \
+       src/input.o \
+       src/draw.o \
+       src/game_util.o \
+       src/entity_event.o \
+       src/automated_events.o \
+       src/game_input.o \
+       src/game.o
 
 CFLAGS = -Wall -Wno-unused-label -G0 -Ofast
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti

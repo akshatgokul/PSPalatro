@@ -572,7 +572,7 @@ struct BlindType
 {
     int type;
     const char *name;
-    const char *description;
+    const char *description[2];
     int cash_out_blind;
     float mult;
     bool boss;
@@ -870,6 +870,8 @@ int game_util_get_first_scoring_face_card_index();
 int game_util_get_index_first_scoring_card();
 void game_util_get_first_deck_info_card(int *card_x, int *card_y);
 bool game_util_are_cards_same_suit(struct Card *cards[], int card_count);
+bool game_util_are_2_cards_same_rank(struct Card *card1, struct Card *card2);
+bool game_util_are_cards_rank_consecutive(struct Card *card1, struct Card *card2);
 int game_util_get_random_poker_hand();
 int game_util_get_hand_size();
 int game_util_get_hands();
@@ -1025,6 +1027,10 @@ void game_input_update(bool no_input);
 
 float lerp(float min, float max, float t);
 
+void game_init_logic();
+void game_update();
+void game_draw();
+
 bool game_init_draw();
 void game_init_draw_load_fonts();
 void game_draw_clear_loading(uint32_t color);
@@ -1054,6 +1060,7 @@ struct Position
 };
 
 void event_init();
+void event_run();
 int event_add(int type, int sub_type, int card_location, int card_index, float position_x, float position_y, int duration);
 int event_add_show_number(double number, int card_index, int card_location, int number_type, int duration);
 int event_add_show_number_joker(double number, int joker_index, int number_type, int duration);
@@ -1122,6 +1129,9 @@ struct Image
 #define COLOR_SCORE_NUMBER_TEXT_MONEY       0xFF58B9F3
 
 void graphics_init();
+
+void setup_callbacks();
+int running();
 int graphics_load_small_font();
 int graphics_load_big_font();
 struct Image graphics_load_image_from_archive(const char *filename);
