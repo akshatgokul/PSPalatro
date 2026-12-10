@@ -15,3 +15,7 @@ out/
 !tests/*.sh
 tests/build/
 tools/__pycache__/
+tests/profile.dat
+tests/save.dat
+save.dat
+profile.dat
