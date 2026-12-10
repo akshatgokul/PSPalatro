@@ -89,8 +89,10 @@ bool game_init_draw()
 {
     char str[64];
 
+    game_draw_loading_text("Loading Enhancers texture", COLOR_WHITE, COLOR_BLACK);
     if ((tex_enhancers = graphics_load_texture_from_archive_16bit("resources/textures/1x/Enhancers.png", 0, 0)) < 0) return false;
 
+    game_draw_loading_text("Loading deck texture", COLOR_WHITE, COLOR_BLACK);
     struct Image deck_image = graphics_load_image_from_archive("resources/textures/1x/8BitDeck.png");
     if (deck_image.data == NULL) return false;
     game_draw_loading_text("Creating deck texture 0", COLOR_WHITE, COLOR_BLACK);
@@ -1933,6 +1935,13 @@ void game_draw_debug_info()
     char str[32];
     sprintf(str, "FPS: %0.2f", curr_fps);
     graphics_draw_text(font_small, str, 400, 0, 1.0f, COLOR_WHITE);
+    {
+        extern SceCtrlData g_pad;
+        sprintf(str, "PAD: %08X", g_pad.Buttons);
+        graphics_draw_text(font_small, str, 370, 8, 1.0f, COLOR_WHITE);
+        sprintf(str, "EV: %d", g_automated_event_stack_pos);
+        graphics_draw_text(font_small, str, 370, 16, 1.0f, COLOR_WHITE);
+    }
     if (g_settings.audio)
     {
         sprintf(str, "audio w read: %d", g_debug_info.audio_wait_read);

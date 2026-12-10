@@ -47,6 +47,15 @@ Not all implemented rules match the original game exactly, some of them I couldn
 
 ## **<ins>Build Instructions</ins>**
 
+**Option A — Docker (recommended):** builds `EBOOT.PBP` without a local PSPSDK.
+
+- Linux/macOS: `./build.sh`
+- Windows: `.\build.ps1` (starts Docker Desktop if needed)
+
+Both wrap: `docker run --rm -v "${PWD}:/work" -w /work pspdev/pspdev:latest make`
+
+**Option B — local PSPSDK:**
+
 1. Install the PSPSDK (link [here](https://pspdev.github.io/pspsdk/))
 2. Check if the following packages are installed for the PSPSDK (using for example psp-pacman):
     - `libzip`
@@ -55,16 +64,38 @@ Not all implemented rules match the original game exactly, some of them I couldn
     - `stb`
 3. Run `make`
 
+The project now compiles as ordinary modular translation units (no unity
+build); the portable game logic lives in `src/core/` and is shared with the
+host test suite.
+
+## **<ins>Host Test Suite</ins>**
+
+`src/core/` contains no platform headers, so the game logic is testable with a
+plain host GCC (MinGW):
+
+```
+.\build_tests.ps1          # Windows (uses C:\MinGW\bin\gcc.exe, falls back to PATH)
+mingw32-make -C tests      # or the tests/Makefile
+```
+
+Runs regression tests for poker hand evaluation (vanilla rules incl. ace-low
+straights, Four Fingers, Shortcut, Smeared, Stone cards), the seeded RNG
+streams, shop pricing, end-of-round payouts, and save serialization.
+
 ## **<ins>Run Instructions</ins>**
 
-1. Copy `EBOOT.PBP` and the files in the `assets` folder to a folder for the game in your PSP.
+1. Copy `EBOOT.PBP` and the files in the `assets` folder to a folder for the game in your PSP (the **`editions.png`** file is required for the game to start).
 2. Copy your official Balatro copy executable to that same folder.
 3. Modify the `settings.ini` file (see below for details). `(optional)`
+
+The first launch takes a while: the game extracts and decodes every texture
+from your Balatro executable on the PSP CPU.
 
 ## <ins>Configuration</ins> (`settings.ini` file)
 
 The `settings.ini` file can have the following entries:
 - archive_file_name (string) - the name of Balatro executable
+- seed (string, up to 15 chars) - run seed for the deterministic RNG; the same seed always produces the same run
 - hand_size (number) - initial hand size
 - hands (number) - initial hands
 - discards (number) - initial discards

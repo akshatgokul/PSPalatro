@@ -22,9 +22,12 @@ bool init_more_stuff()
 
     if (!archive_open(g_settings.archive_file_name)) return false;
 
+    game_draw_loading_text("Initializing game logic", COLOR_WHITE, COLOR_BLACK);
     game_init_logic();
 
     if (!game_init_draw()) return false;
+
+    game_draw_loading_text("Draw initialized", COLOR_WHITE, COLOR_BLACK);
 
     if (g_settings.audio)
     {
@@ -38,9 +41,14 @@ bool init_more_stuff()
         audio_play_ogg(ogg_id, 0.8f);
     }
 
-    archive_close();
+    // The archive is kept open for the whole run (per plan §5.1: spectral
+    // packs and multi-track BGM re-read it later). It is never explicitly
+    // closed: zip_close on a 55 MB file source stalls the emulated PSP.
+    // The process teardown (sceKernelExitGame) reclaims everything anyway.
+    game_draw_loading_text("Entering game loop", COLOR_WHITE, COLOR_BLACK);
 
     event_init();
+    game_draw_loading_text("Starting", COLOR_WHITE, COLOR_BLACK);
 
     return true;
 }

@@ -68,6 +68,9 @@ bool archive_open(const char *filename)
         return false;
     }
 
+    sprintf(str, "Archive opened (%lld entries)", (long long)zip_get_num_entries(g_archive_file, 0));
+    game_draw_loading_text(str, COLOR_WHITE, COLOR_BLACK);
+
     return true;
 }
 
