@@ -31,6 +31,22 @@ I did this for fun in whatever free time I managed to get.
 <ins>There is **no** roadmap and **no** plans for future updates, they may come or not, I will try to fix bugs whenever I can.</ins>
 Not all implemented rules match the original game exactly, some of them I couldn't find information on (i.e. the probabilities of certain events).
 
+### <ins>Screenshots</ins>
+
+| Title | Challenges |
+| --- | --- |
+| ![Title screen](docs/screenshots/title.png) | ![Challenges list and details](docs/screenshots/challenges.png) |
+
+| Round | Challenge run (The Omelette) |
+| --- | --- |
+| ![A round in progress](docs/screenshots/round.png) | ![The Omelette challenge run](docs/screenshots/challenge-run.png) |
+
+### <ins>Status</ins>
+
+Tested on real PSP hardware (boot, a full run, Save / Continue through the native Saved Data Utility). Values and balancing follow **Balatro Update 1.0.1f** ([balatrowiki.org](https://balatrowiki.org/w/Update_1.0.1f)): ante score tables, stake stickers, planet levels, joker costs, rarities and effects. Host tests: 28 suites, 595 cases. In-engine self-tests in PPSSPP: 9957 checks, 0 failures.
+
+Release zips hold only `EBOOT.PBP`, `editions.png` and `settings.ini`. **`Balatro.exe` is never distributed**: you supply your own copy.
+
 ### <ins>Features Implemented Now:</ins>
 - Main in-game loop, shop (singles, boosters, vouchers), skip tags
 - All 150 Jokers, 30 Blinds, 32 Vouchers, 24 Skip Tags, 18 Spectrals, card seals/enhancements/editions
@@ -40,6 +56,9 @@ Not all implemented rules match the original game exactly, some of them I couldn
 - Background music (5 tracks) and sound effects played from your own Balatro executable
 - Full and remaining deck view, run info (L/R switches poker hands / blinds / vouchers)
 - Natural negative jokers
+- All 20 Challenges with their rules (Play > Challenges), saved and restored like normal runs
+- Reorder your hand: R picks up the highlighted card, Left/Right moves it, Cross drops it, Circle cancels
+- Decoded-texture cache (`cache/`) so launches after the first are fast
 
 ### <ins>Controls</ins>
 - D-pad: move, Cross: select/confirm, Square: play hand, Triangle: discard, Circle: clear selection
@@ -112,7 +131,7 @@ Memory Stick is full or locked, the game still starts (slowly) and says so. Dele
    `editions.png`, `settings.ini`), and your own `Balatro.exe`. Never ship `Balatro.exe` or `cache/`.
 4. Free space: about 14 MB for `cache/` plus the save (under 1 MB).
 5. First boot shows the yellow "building the texture cache" note; the second boot must skip it.
-6. On a real PSP, run one ante and check: save at Blind Select, sleep and wake, HOME quit then
+6. Verified on a real PSP: one ante, including save at Blind Select, sleep and wake, HOME quit then
    Continue, pulling the Memory Stick mid-run (red banner, run keeps going, saves again once it is
    back; music and new booster art read `Balatro.exe` and may fail while it is out), battery level
    after the ante, and the same with `overclock = true`.
