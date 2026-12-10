@@ -813,6 +813,96 @@ void game_util_get_joker_hint_value(struct Joker *joker, char *dst)
             sprintf(dst, "%d", joker_param);
             return;
         }
+        case JOKER_TYPE_RUNNER:
+        {
+            sprintf(dst, "%d", joker_param);
+            return;
+        }
+        case JOKER_TYPE_SQUARE_JOKER:
+        case JOKER_TYPE_WEE_JOKER:
+        case JOKER_TYPE_CASTLE:
+        {
+            sprintf(dst, "%d", joker_param);
+            return;
+        }
+        case JOKER_TYPE_RED_CARD:
+        case JOKER_TYPE_FORTUNE_TELLER:
+        {
+            sprintf(dst, "%d", joker_param);
+            return;
+        }
+        case JOKER_TYPE_CONSTELLATION:
+        case JOKER_TYPE_VAMPIRE:
+        case JOKER_TYPE_HOLOGRAM:
+        case JOKER_TYPE_OBELISK:
+        case JOKER_TYPE_MADNESS:
+        case JOKER_TYPE_THROWBACK:
+        case JOKER_TYPE_GLASS_JOKER:
+        case JOKER_TYPE_CAMPFIRE:
+        case JOKER_TYPE_HIT_THE_ROAD:
+        case JOKER_TYPE_CANIO:
+        case JOKER_TYPE_YORICK:
+        {
+            // X-mult params are stored x100
+            sprintf(dst, "%g", (float)joker_param / 100.0f);
+            return;
+        }
+        case JOKER_TYPE_STONE_JOKER:
+        {
+            int stone_count = 0;
+            for (int i = 0; i < g_game_state.full_deck.card_count; i++)
+            {
+                if (g_game_state.full_deck.cards[i]->enhancement == CARD_ENHANCEMENT_STONE) stone_count++;
+            }
+            sprintf(dst, "%d", stone_count * 25);
+            return;
+        }
+        case JOKER_TYPE_EROSION:
+        {
+            sprintf(dst, "%d", 4 * (52 - g_game_state.full_deck.card_count));
+            return;
+        }
+        case JOKER_TYPE_CLOUD_9:
+        {
+            int nine_count = 0;
+            for (int i = 0; i < g_game_state.full_deck.card_count; i++)
+            {
+                if (g_game_state.full_deck.cards[i]->rank == CARD_RANK_9) nine_count++;
+            }
+            sprintf(dst, "%d", nine_count);
+            return;
+        }
+        case JOKER_TYPE_DRIVERS_LICENSE:
+        {
+            int enhanced_count = 0;
+            for (int i = 0; i < g_game_state.full_deck.card_count; i++)
+            {
+                if (g_game_state.full_deck.cards[i]->enhancement != CARD_ENHANCEMENT_NONE) enhanced_count++;
+            }
+            sprintf(dst, "%d", enhanced_count);
+            return;
+        }
+        case JOKER_TYPE_SATELLITE:
+        {
+            sprintf(dst, "%d", joker_param);
+            return;
+        }
+        case JOKER_TYPE_THE_IDOL:
+        {
+            // param packs the current rank/suit
+            sprintf(dst, "%s of %s", g_short_rank_name[joker_param / 4], g_card_suits[joker_param % 4]);
+            return;
+        }
+        case JOKER_TYPE_MAIL_IN_REBATE:
+        {
+            sprintf(dst, "%s", g_short_rank_name[joker_param]);
+            return;
+        }
+        case JOKER_TYPE_INVISIBLE_JOKER:
+        {
+            sprintf(dst, "%d", joker_param);
+            return;
+        }
     }
 
     sprintf(dst, "N/A");
