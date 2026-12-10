@@ -410,14 +410,17 @@ bool automated_event_score()
                 {
                     event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD), VARIABLE_TIME(30));
                     struct Card *card = game_set_new_card();
-                    *card = *g_game_state.played_hand.cards[0];
-                    card->selected = false;
-                    game_add_card_to_full_deck(card);
-                    game_add_card_to_hand(card);
-                    card->draw.x = card->draw.initial_x = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.x;
-                    card->draw.y = card->draw.initial_y = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.y;
-                    game_sort_hand();
-                    event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, -1, 0, 0, 10);
+                    if (card != NULL)
+                    {
+                        *card = *g_game_state.played_hand.cards[0];
+                        card->selected = false;
+                        game_add_card_to_full_deck(card);
+                        game_add_card_to_hand(card);
+                        card->draw.x = card->draw.initial_x = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.x;
+                        card->draw.y = card->draw.initial_y = g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)].draw.y;
+                        game_sort_hand();
+                        event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_HAND, -1, 0, 0, 10);
+                    }
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(30))
                 }
                 break;
@@ -1576,7 +1579,9 @@ bool automated_event_score()
             }
             case JOKER_TYPE_ROCKET:
             {
-                if (g_game_state.blind > GAME_BLIND_LARGE)
+                // "Gains $2 per Boss Blind defeated" — only on the win path
+                if (g_game_state.blind > GAME_BLIND_LARGE &&
+                    g_game_state.score >= game_get_current_blind_score())
                 {
                     game_util_set_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), game_util_get_joker_param(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER)) + 2);
                     event_add_pop_joker(AUTO_EVENT_VAL(SCORE_PARAM_FINAL_JOKER_COUNTER), SCORE_TIMESPAN);
@@ -1849,8 +1854,8 @@ bool automated_event_cash_out()
     // TODO: Interest before adding money
     AUTO_EVENT_STAGE() // Interest money
     {
-        int value_to_consider = CLAMP(g_game_state.wealth, 0, 25);
-        g_game_state.cash_out_interest = value_to_consider / 5;
+        int interest_amount = cashout_to_the_moon_rate(game_util_get_real_joker_type_count(JOKER_TYPE_TO_THE_MOON));
+        g_game_state.cash_out_interest = cashout_interest(g_game_state.wealth, interest_amount, 25);
         g_game_state.cash_out_value += g_game_state.cash_out_interest;
 
         AUTO_EVENT_SET_VAL(CASHOUT_PARAM_JOKER_COUNTER, 0)
@@ -1869,37 +1874,33 @@ bool automated_event_cash_out()
         {
             case JOKER_TYPE_DELAYED_GRAT:
             {
-                if (g_game_state.discards_used_in_round != 0) break;
-                int delta = 2 * game_util_get_discards();
-                g_game_state.cash_out_jokers += delta;
-                g_game_state.cash_out_value += delta;
-                event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
+                // Vanilla: $2 per REMAINING discard, only if none used
+                int delta = cashout_delayed_grat(g_game_state.current_discards, g_game_state.discards_used_in_round, 2);
+                if (delta > 0)
+                {
+                    g_game_state.cash_out_jokers += delta;
+                    g_game_state.cash_out_value += delta;
+                    event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
+                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
+                }
                 break;
             }
             case JOKER_TYPE_ROCKET:
             {
-                int delta = game_util_get_joker_param(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER));
+                int delta = cashout_rocket(game_util_get_joker_param(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER)));
                 g_game_state.cash_out_jokers += delta;
                 g_game_state.cash_out_value += delta;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
             }
-            case JOKER_TYPE_TO_THE_MOON:
-            {
-                int value_to_consider = CLAMP(g_game_state.wealth, 0, 25);
-                int delta = value_to_consider / 5;
-                g_game_state.cash_out_jokers += delta;
-                g_game_state.cash_out_value += delta;
-                event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
-                AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
-                break;
-            }
+            // (JOKER_TYPE_TO_THE_MOON is paid through the interest row:
+            //  each copy raises the interest rate by $1, like vanilla)
             case JOKER_TYPE_GOLDEN_JOKER:
             {
-                g_game_state.cash_out_jokers += 4;
-                g_game_state.cash_out_value += 4;
+                int delta = cashout_golden_joker();
+                g_game_state.cash_out_jokers += delta;
+                g_game_state.cash_out_value += delta;
                 event_add_pop_joker(AUTO_EVENT_VAL(CASHOUT_PARAM_JOKER_COUNTER), 30);
                 AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, 30)
                 break;
@@ -2576,26 +2577,30 @@ bool automated_event_use_tarot()
             }
             case TAROT_TYPE_DEATH:
             {
-                struct Card *card_to_be_copied = NULL;
+                // Vanilla: every selected card except the rightmost becomes
+                // a copy of the rightmost one (positional, not selection order)
+                int rightmost = -1;
                 for (int i = 0; i < g_game_state.hand.card_count; i++)
                 {
-                    if (g_game_state.hand.cards[i]->selected)
+                    if (g_game_state.hand.cards[i]->selected) rightmost = i;
+                }
+
+                if (rightmost >= 0)
+                {
+                    for (int i = 0; i < g_game_state.hand.card_count; i++)
                     {
-                        if (card_to_be_copied == NULL)
-                        {
-                            card_to_be_copied = g_game_state.hand.cards[i];
-                        }
-                        else
-                        {
-                            struct DrawObject draw = card_to_be_copied->draw;
-                            *(card_to_be_copied) = *(g_game_state.hand.cards[i]);
-                            card_to_be_copied->draw = draw;
-                            card_to_be_copied->selected = false;
-                        }
+                        if (i == rightmost || !g_game_state.hand.cards[i]->selected) continue;
+
+                        struct DrawObject draw = g_game_state.hand.cards[i]->draw;
+                        *(g_game_state.hand.cards[i]) = *(g_game_state.hand.cards[rightmost]);
+                        g_game_state.hand.cards[i]->draw = draw;
                         g_game_state.hand.cards[i]->selected = false;
                         event_add_shake_item(&(g_game_state.hand.cards[i]->draw), 20);
                     }
+                    g_game_state.hand.cards[rightmost]->selected = false;
+                    event_add_shake_item(&(g_game_state.hand.cards[rightmost]->draw), 20);
                 }
+
                 g_game_state.selected_cards_count = 0;
 
                 g_game_state.last_used_consumable_item_type = ITEM_TYPE_TAROT;
@@ -3119,20 +3124,23 @@ bool automated_event_add_booster_card()
     AUTO_EVENT_STAGE()
     {
         struct Card *card = game_set_new_card();
-        card->edition = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.edition;
-        card->enhancement = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.enhancement;
-        card->extra_chips = 0;
-        card->rank = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.rank;
-        card->suit = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.suit;
-        game_add_card_to_full_deck(card);
+        if (card != NULL)
+        {
+            card->edition = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.edition;
+            card->enhancement = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.enhancement;
+            card->extra_chips = 0;
+            card->rank = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.rank;
+            card->suit = g_game_state.shop.booster_items[g_game_state.highlighted_item].info.card.suit;
+            game_add_card_to_full_deck(card);
 
-        if (card->enhancement == CARD_ENHANCEMENT_GOLD)
-        {
-            g_joker_types[JOKER_TYPE_GOLDEN_TICKET].enabled = true;
-        }
-        else if (card->enhancement == CARD_ENHANCEMENT_LUCKY)
-        {
-            g_joker_types[JOKER_TYPE_LUCKY_CAT].enabled = true;
+            if (card->enhancement == CARD_ENHANCEMENT_GOLD)
+            {
+                g_joker_types[JOKER_TYPE_GOLDEN_TICKET].enabled = true;
+            }
+            else if (card->enhancement == CARD_ENHANCEMENT_LUCKY)
+            {
+                g_joker_types[JOKER_TYPE_LUCKY_CAT].enabled = true;
+            }
         }
 
         g_game_state.stats.cards_purchased++;

@@ -482,7 +482,7 @@ void event_init_show_number(int index)
     g_game_state.score_number.score_number_type = event->sub_type;
     g_game_state.score_number.card = card;
     g_game_state.score_number.joker = joker;
-    char number_str[32];
+    char number_str[24];   // formatted scores; "+%s" must fit in the 32-byte popup
     switch(event->sub_type)
     {
         case SCORE_NUMBER_ADD_CHIPS:
