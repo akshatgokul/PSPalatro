@@ -25,6 +25,7 @@
 #include "core/format.h"
 #include "core/shop.h"
 #include "core/cashout.h"
+#include "core/scoring.h"
 #include "core/save.h"
 
 #ifdef DEBUG

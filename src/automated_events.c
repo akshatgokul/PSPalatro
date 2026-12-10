@@ -335,24 +335,27 @@ bool automated_event_add_score()
 #define SCORE_PARAM_FINAL_JOKER_COUNTER     4
 #define SCORE_PARAM_HAND_JOKER_COUNTER      5
 #define SCORE_PARAM_HAND_CARD_HAS_SCORED    6
-#define SCORE_PARAM_HAND_CARD_REPEAT        7
+#define SCORE_PARAM_HAND_CARD_REPEAT       7
 #define SCORE_PARAM_SCORING_CARD_REPEAT     8
+#define SCORE_PARAM_CARD_SETUP_DONE         9
+#define SCORE_PARAM_HAND_SETUP_DONE        10
 
-void automated_event_score_init_jokers()
+// Fill the retrigger source counts (Blueprint/Brainstorm-aware because the
+// joker type resolution follows copies).
+static void scoring_fill_sources(struct RetriggerSources *sources)
 {
-    for(int i = 0; i < g_game_state.jokers.joker_count; i++)
+    sources->hack = game_util_get_joker_type_count(JOKER_TYPE_HACK);
+    sources->dusk = game_util_get_joker_type_count(JOKER_TYPE_DUSK);
+    sources->sock_and_buskin = game_util_get_joker_type_count(JOKER_TYPE_SOCK_AND_BUSKIN);
+    sources->hanging_chad = game_util_get_joker_type_count(JOKER_TYPE_HANGING_CHAD);
+    sources->mime = game_util_get_joker_type_count(JOKER_TYPE_MIME);
+    sources->seltzer_active = 0;
+    for (int i = 0; i < g_game_state.jokers.joker_count; i++)
     {
-        switch(game_util_get_joker_type(i))
+        if (g_game_state.jokers.jokers[i].type == JOKER_TYPE_SELTZER &&
+            g_game_state.jokers.jokers[i].param1 > 0)
         {
-            case JOKER_TYPE_MIME:
-            case JOKER_TYPE_DUSK:
-            case JOKER_TYPE_HACK:
-            case JOKER_TYPE_SOCK_AND_BUSKIN:
-                g_game_state.jokers.jokers[i].repeat = 1;
-                break;
-            case JOKER_TYPE_HANGING_CHAD:
-                g_game_state.jokers.jokers[i].repeat = 2;
-                break;
+            sources->seltzer_active = 1;
         }
     }
 }
@@ -368,8 +371,15 @@ bool automated_event_score()
         g_score_count = 0;
         g_freeze_cards = true;
 
-        // Init jokers
-        automated_event_score_init_jokers();
+        // Seltzer: "Retrigger all cards played for the next 10 hands"
+        for (int i = 0; i < g_game_state.jokers.joker_count; i++)
+        {
+            if (g_game_state.jokers.jokers[i].type == JOKER_TYPE_SELTZER &&
+                g_game_state.jokers.jokers[i].param1 > 0)
+            {
+                g_game_state.jokers.jokers[i].param1--;
+            }
+        }
 
         game_move_selected_cards_to_played_cards();
         game_set_hand_y(DRAW_HAND_Y_IN_SCORE);
@@ -390,6 +400,7 @@ bool automated_event_score()
         event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_PLAYED, -1, 0, 0, MOVE_TIMESPAN);
         g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER] = 0;
         g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
+        g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] = 0;
         g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD] = 0;
     }
 
@@ -573,6 +584,27 @@ bool automated_event_score()
     //  Score cards
     // *************
 
+    AUTO_EVENT_NAMED_STAGE(SCORE_CARD_SETUP) // Per-card retrigger computation
+    {
+        g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD] = get_scoring_card_index(g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]);
+
+        if (g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] == 0)
+        {
+            struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
+            struct RetriggerSources sources;
+            scoring_fill_sources(&sources);
+
+            // Vanilla per-card retrigger model (core/scoring.c):
+            // red seal, Hack, Dusk, Sock and Buskin, Hanging Chad, Seltzer
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = scoring_played_card_repeats(card,
+                AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD) == game_util_get_index_first_scoring_card(),
+                g_game_state.current_hands == 0,
+                game_util_is_card_face(card),
+                &sources) - 1;
+            g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] = 1;
+        }
+    }
+
     AUTO_EVENT_NAMED_STAGE(SCORE_ADD_CHIPS) // Add chips
     {
         g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD] = get_scoring_card_index(g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]);
@@ -616,6 +648,12 @@ bool automated_event_score()
                 break;
             default:
                 break;
+        }
+
+        // Gold seal: +$3 when the card scores
+        if (g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->seal == CARD_SEAL_GOLD)
+        {
+            AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 3, g_automated_event->params[SCORE_PARAM_CURRENT_SCORING_CARD], EVENT_CARD_LOCATION_PLAYED, -1)
         }
     }
 
@@ -736,42 +774,9 @@ bool automated_event_score()
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 2, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD))
                 }
                 break;
-            case JOKER_TYPE_HACK:
-                {
-                    struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
-                    struct Joker *joker = &(g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)]);
-                    if (game_util_is_card_rank(card, CARD_RANK_2) ||
-                        game_util_is_card_rank(card, CARD_RANK_3) ||
-                        game_util_is_card_rank(card, CARD_RANK_4) ||
-                        game_util_is_card_rank(card, CARD_RANK_5))
-                    {
-                        if (joker->repeat > 0)
-                        {
-                            joker->repeat--;
-                            event_add_pop_joker(g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], VARIABLE_TIME(SCORE_TIMESPAN));
-                            event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                            AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
-                            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]++;
-                        }
-                    }
-                }
-                break;
-            case JOKER_TYPE_DUSK:
-                {
-                    struct Joker *joker = &(g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)]);
-                    if (g_game_state.current_hands == 0)
-                    {
-                        if (joker->repeat > 0)
-                        {
-                            joker->repeat--;
-                            event_add_pop_joker(g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], VARIABLE_TIME(SCORE_TIMESPAN));
-                            event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                            AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
-                            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]++;
-                        }
-                    }
-                }
-                break;
+            // HACK / DUSK / SOCK_AND_BUSKIN / HANGING_CHAD retriggers are
+            // computed once per card in core/scoring.c (SCORE_CARD_SETUP);
+            // their "Again!" feedback fires when the card re-scores.
             case JOKER_TYPE_HIKER:
                 {
                     struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
@@ -788,39 +793,7 @@ bool automated_event_score()
                 }
                 break;
             }
-            case JOKER_TYPE_SOCK_AND_BUSKIN:
-            {
-                struct Card *card = g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)];
-                struct Joker *joker = &(g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)]);
-                if (game_util_is_card_face(card))
-                {
-                    if (joker->repeat > 0)
-                    {
-                        joker->repeat--;
-                        event_add_pop_joker(g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], SCORE_TIMESPAN);
-                        event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                        AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
-                        g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]++;
-                    }
-                }
-                break;
-            }
-            case JOKER_TYPE_HANGING_CHAD:
-            {
-                struct Joker *joker = &(g_game_state.jokers.jokers[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD)]);
-                if (game_util_get_index_first_scoring_card() == AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD))
-                {
-                    if (joker->repeat > 0)
-                    {
-                        joker->repeat--;
-                        event_add_pop_joker(g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], VARIABLE_TIME(SCORE_TIMESPAN));
-                        event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_CURRENT_JOKER_FOR_CARD], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                        AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
-                        g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]++;
-                    }
-                }
-                break;
-            }
+            // SOCK_AND_BUSKIN / HANGING_CHAD retriggers: see core/scoring.c
             case JOKER_TYPE_WALKIE_TALKIE:
                 if (game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_10) ||
                     game_util_is_card_rank(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)], CARD_RANK_4))
@@ -873,6 +846,7 @@ bool automated_event_score()
                 {
                     AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 4, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_JOKER_FOR_CARD))
                 }
+                break;
             }
             default:
                 break;
@@ -892,25 +866,53 @@ bool automated_event_score()
     {
         if (g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] > 0)
         {
+            // retrigger this scoring card once more (seal/joker sources)
             g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]--;
-            AUTO_EVENT_GO_TO_STAGE(SCORE_ADD_CHIPS)
+            event_add_show_number(0.0, AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD), EVENT_CARD_LOCATION_PLAYED, SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
+            event_add_shake_item(&(g_game_state.played_hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_CURRENT_SCORING_CARD)]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
+            AUTO_EVENT_GO_TO_STAGE(SCORE_CARD_SETUP)
         }
         else
         {
-            automated_event_score_init_jokers();
             g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER]++;
+            g_automated_event->params[SCORE_PARAM_CARD_SETUP_DONE] = 0;
             if (g_automated_event->params[SCORE_PARAM_SCORING_CARD_COUNTER] < g_game_state.scoring_card_count)
             {
-                AUTO_EVENT_GO_TO_STAGE(SCORE_ADD_CHIPS)
+                AUTO_EVENT_GO_TO_STAGE(SCORE_CARD_SETUP)
             }
             g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] = 0;
             g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
+            g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
         }
     }
 
     // ******************
     //  Score hand cards
     // ******************
+
+    AUTO_EVENT_NAMED_STAGE(SCORE_HAND_SETUP) // Per-held-card retrigger computation
+    {
+        if (g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] >= g_game_state.hand.card_count)
+        {
+            // loop completion is handled inside SCORE_HAND
+        }
+        else if (g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] == 0)
+        {
+            struct Card *card = g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)];
+            bool has_held_effect = card->enhancement == CARD_ENHANCEMENT_STEEL ||
+                (game_util_get_joker_type_count(JOKER_TYPE_BARON) > 0 && card->rank == CARD_RANK_KING);
+
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
+            if (has_held_effect)
+            {
+                struct RetriggerSources sources;
+                scoring_fill_sources(&sources);
+                // Red seal + Mime retrigger held-in-hand abilities
+                g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = scoring_held_card_repeats(card, &sources) - 1;
+            }
+            g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 1;
+        }
+    }
 
     AUTO_EVENT_NAMED_STAGE(SCORE_HAND) // Score hand cards
     {
@@ -936,22 +938,9 @@ bool automated_event_score()
             AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD_HAND)
         }
 
-        struct Joker *joker = &(g_game_state.jokers.jokers[g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]]);
         switch(game_util_get_joker_type(g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]))
         {
-            case JOKER_TYPE_MIME:
-            {
-                if (joker->repeat > 0)
-                {
-                    joker->repeat--;
-                    event_add_pop_joker(g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER], VARIABLE_TIME(SCORE_TIMESPAN));
-                    event_add_shake_item(&(g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
-                    event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                    g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]++;
-                    AUTO_EVENT_CALL(AUTOMATED_EVENT_WAIT, 1, VARIABLE_TIME(SCORE_TIMESPAN))
-                }
-                break;
-            }
+            // MIME retriggers are precomputed per card in SCORE_HAND_SETUP
             case JOKER_TYPE_BARON:
             {
                 if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->rank == CARD_RANK_KING)
@@ -974,14 +963,17 @@ bool automated_event_score()
         g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
         if (g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] > 0)
         {
+            // retrigger this held card's ability once more (red seal / Mime)
             g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]--;
-            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND)
+            event_add_show_number(0.0, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
+            event_add_shake_item(&(g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
+            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_SETUP)
         }
         else
         {
-            automated_event_score_init_jokers();
             g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]++;
-            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND)
+            g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
+            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_SETUP)
         }
     }
 
@@ -1003,8 +995,8 @@ bool automated_event_score()
             {
                 g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] = 0;
                 g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
-                automated_event_score_init_jokers();
-                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2)
+                g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
+                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2_SETUP)
             }
         }
 
@@ -1323,6 +1315,30 @@ bool automated_event_score()
     //  Score hand cards #2
     // ***************************************
 
+    AUTO_EVENT_NAMED_STAGE(SCORE_HAND_2_SETUP) // end-of-round held-card retriggers
+    {
+        if (g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] >= g_game_state.hand.card_count)
+        {
+            // completion handled inside SCORE_HAND_2
+        }
+        else if (g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] == 0)
+        {
+            struct Card *card = g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)];
+            // end-of-round held effects: Gold card $3, Blue seal planet
+            bool has_held_effect = card->enhancement == CARD_ENHANCEMENT_GOLD || card->seal == CARD_SEAL_BLUE;
+
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
+            if (has_held_effect)
+            {
+                struct RetriggerSources sources;
+                scoring_fill_sources(&sources);
+                // Red seal + Mime retrigger these end-of-round effects
+                g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = scoring_held_card_repeats(card, &sources) - 1;
+            }
+            g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 1;
+        }
+    }
+
     AUTO_EVENT_NAMED_STAGE(SCORE_HAND_2) // Score hand cards
     {
         if (g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER] == g_game_state.hand.card_count)
@@ -1333,66 +1349,50 @@ bool automated_event_score()
 
         g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 0;
 
+        // Gold enhancement: +$3 held at end of round
         if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->enhancement == CARD_ENHANCEMENT_GOLD)
         {
             AUTO_EVENT_CALL(AUTOMATED_EVENT_ADD_SCORE, 7, 0, 0, 0, 3, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, -1)
             g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 1;
         }
-        else
-        {
-            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_CARD_JOKER_2)
-        }
-    }
 
-    AUTO_EVENT_STAGE_WAIT(VARIABLE_TIME(SCORE_TIMESPAN))
-
-    AUTO_EVENT_NAMED_STAGE(SCORE_HAND_CARD_JOKER_2) // Check each Joker for each card in hand
-    {
-        if (g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] >= g_game_state.jokers.joker_count)
+        // Blue seal: create the Planet of the final played poker hand
+        // (1.0.1 behavior; requires a free consumable slot)
+        if (g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->seal == CARD_SEAL_BLUE &&
+            game_util_has_room_in_consumables())
         {
-            AUTO_EVENT_GO_TO_STAGE(SCORE_NEXT_CARD_HAND_2)
-        }
-
-        g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 0;
-        struct Joker *joker = &(g_game_state.jokers.jokers[g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]]);
-        switch(game_util_get_joker_type(g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]))
-        {
-            case JOKER_TYPE_MIME:
+            int planet = game_util_get_planet_type_of_poker_hand(g_game_state.current_poker_hand);
+            if (planet >= 0)
             {
-                joker->repeat--;
-                if (joker->repeat >= 0 && g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] == 1)
-                {
-                    event_add_pop_joker(g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER], VARIABLE_TIME(SCORE_TIMESPAN));
-                    event_add_show_number_joker(0.0, g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER], SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
-                    g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] = 1;
-                    break;
-                }
-                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_CARD_NEXT_JOKER_2)
-                break;
+                g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_PLANET;
+                game_init_planet(&(g_game_state.consumables.items[g_game_state.consumables.item_count].planet), planet, CARD_EDITION_BASE);
+                game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].planet.draw));
+                g_game_state.consumables.item_count++;
+                event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
+                event_add_shake_item(&(g_game_state.hand.cards[g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
+                g_automated_event->params[SCORE_PARAM_HAND_CARD_HAS_SCORED] = 1;
             }
-            default:
-                AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_CARD_NEXT_JOKER_2)
         }
     }
 
     AUTO_EVENT_STAGE_WAIT(VARIABLE_TIME(SCORE_TIMESPAN))
-
-    AUTO_EVENT_NAMED_STAGE(SCORE_HAND_CARD_NEXT_JOKER_2) // Move to next Joker for each card in hand
-    {
-        if (g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] == 1)
-        {
-            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2)
-        }
-        g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER]++;
-        AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_CARD_JOKER_2)
-    }
 
     AUTO_EVENT_NAMED_STAGE(SCORE_NEXT_CARD_HAND_2) // Move to next hand card
     {
-        automated_event_score_init_jokers();
-        g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]++;
-        g_automated_event->params[SCORE_PARAM_HAND_JOKER_COUNTER] = 0;
-        AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2)
+        if (g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT] > 0)
+        {
+            // retrigger this held card's end-of-round effect (red seal / Mime)
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_REPEAT]--;
+            event_add_show_number(0.0, AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER), EVENT_CARD_LOCATION_HAND, SCORE_NUMBER_AGAIN, VARIABLE_TIME(SCORE_TIMESPAN));
+            event_add_shake_item(&(g_game_state.hand.cards[AUTO_EVENT_VAL(SCORE_PARAM_HAND_CARD_COUNTER)]->draw), VARIABLE_TIME(SCORE_TIMESPAN));
+            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2)
+        }
+        else
+        {
+            g_automated_event->params[SCORE_PARAM_HAND_CARD_COUNTER]++;
+            g_automated_event->params[SCORE_PARAM_HAND_SETUP_DONE] = 0;
+            AUTO_EVENT_GO_TO_STAGE(SCORE_HAND_2_SETUP)
+        }
     }
 
     // ********************
@@ -1731,6 +1731,23 @@ bool automated_event_discard()
 
     AUTO_EVENT_STAGE()
     {
+        // Purple seal: 1 in 4 chance to create a Tarot when discarded
+        struct Card *discarded = g_game_state.hand.cards[g_automated_event->params[0]];
+        if (discarded->seal == CARD_SEAL_PURPLE &&
+            game_util_has_room_in_consumables() &&
+            game_util_chance_occurs(1, 4))
+        {
+            int excluded_tarots[100];
+            int excluded_tarots_count = 0;
+            for (int j = 0; j < g_game_state.consumables.item_count; j++) { if (g_game_state.consumables.items[j].type == ITEM_TYPE_TAROT) {excluded_tarots[excluded_tarots_count++] = g_game_state.consumables.items[j].tarot.type;} }
+            int tarot_type = game_util_get_new_tarot_type(excluded_tarots, excluded_tarots_count);
+            g_game_state.consumables.items[g_game_state.consumables.item_count].type = ITEM_TYPE_TAROT;
+            game_init_tarot(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot), tarot_type, CARD_EDITION_BASE);
+            game_set_object_off_screen(&(g_game_state.consumables.items[g_game_state.consumables.item_count].tarot.draw));
+            g_game_state.consumables.item_count++;
+            event_add(EVENT_ARRANGE_CARDS, 0, EVENT_CARD_LOCATION_CONSUMABLES, 0, 0, 0, 10);
+        }
+
         g_game_state.hand.cards[g_automated_event->params[0]]->selected = false;
         game_discard_card(g_automated_event->params[0]);
         AUTO_EVENT_GO_TO_STAGE(DISCARD)

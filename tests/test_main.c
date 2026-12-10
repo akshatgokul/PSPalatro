@@ -10,6 +10,7 @@ int test_rng(void);
 int test_pricing(void);
 int test_save(void);
 int test_cashout(void);
+int test_scoring(void);
 
 int main(void)
 {
@@ -20,6 +21,7 @@ int main(void)
     failures += test_pricing();
     failures += test_save();
     failures += test_cashout();
+    failures += test_scoring();
 
     if (failures == 0)
     {

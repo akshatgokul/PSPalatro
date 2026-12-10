@@ -9,6 +9,7 @@ CORE = ../src/core/rng.c \
        ../src/core/format.c \
        ../src/core/shop.c \
        ../src/core/cashout.c \
+       ../src/core/scoring.c \
        ../src/core/save.c
 
 TESTS = test_main.c \
@@ -16,7 +17,8 @@ TESTS = test_main.c \
         test_rng.c \
         test_pricing.c \
         test_save.c \
-        test_cashout.c
+        test_cashout.c \
+        test_scoring.c
 
 tests_run.exe: $(CORE) $(TESTS)
 	$(CC) $(CFLAGS) -I../src -o tests_run.exe $(CORE) $(TESTS) -lm

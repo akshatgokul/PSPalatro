@@ -510,6 +510,10 @@ void game_init_joker(struct Joker *joker)
         case JOKER_TYPE_MAIL_IN_REBATE:
             joker->param1 = rng_range(RNG_STREAM_OTHER, 0, 12);
             break;
+        case JOKER_TYPE_SELTZER:
+            // "Retrigger all cards played for the next 10 hands"
+            joker->param1 = 10;
+            break;
         case JOKER_TYPE_ICE_CREAM:
             joker->param1 = 20;
             break;

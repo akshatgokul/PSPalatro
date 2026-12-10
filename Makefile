@@ -23,6 +23,7 @@ OBJS = src/main.o \
        src/core/format.o \
        src/core/shop.o \
        src/core/cashout.o \
+       src/core/scoring.o \
        src/core/save.o
 
 CFLAGS = -Wall -Wno-unused-label -G0 -Ofast

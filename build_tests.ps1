@@ -15,6 +15,7 @@ $core = @(
     "..\src\core\format.c",
     "..\src\core\shop.c",
     "..\src\core\cashout.c",
+    "..\src\core\scoring.c",
     "..\src\core\save.c"
 )
 $tests = @(
@@ -23,7 +24,8 @@ $tests = @(
     "test_rng.c",
     "test_pricing.c",
     "test_save.c",
-    "test_cashout.c"
+    "test_cashout.c",
+    "test_scoring.c"
 )
 
 & $gcc -Wall -Wextra -Wno-unused-parameter -O2 -std=c99 -I..\src -o tests_run.exe @core @tests -lm
