@@ -1,4 +1,6 @@
 *.sh
+!build.sh
+!scripts/*.sh
 *.PBP
 *.SFO
 *.elf
