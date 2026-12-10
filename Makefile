@@ -46,7 +46,7 @@ OBJS = src/main.o \
 
 # Shown on the boot screen. The build is reproducible (no __DATE__, fixed /work path in Docker):
 # scripts/build_hash.sh builds twice and checks both EBOOT.PBP give one sha256.
-VERSION = 0.19.0
+VERSION = 1.2.0
 CFLAGS = -Wall -Wno-unused-label -G0 -Ofast -DPSPALATRO_VERSION=\"$(VERSION)\"
 ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
