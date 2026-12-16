@@ -14,13 +14,13 @@ If you like what you see, buy the real game:
 [![Balatro on Steam](https://custom-icon-badges.demolab.com/badge/Balatro%20on%20Steam-194c84?logo=steam&logoColor=fff)](https://store.steampowered.com/app/2379780/Balatro/)
 [![Balatro on Humble Bundle](https://img.shields.io/badge/Balatro%20on%20Humble%20Bundle-%23494F5C.svg?logo=HumbleBundle&logoColor=white)](https://www.humblebundle.com/store/balatro)
 
-| Title | Challenges |
+| Title | Profile selector (P2 focused) |
 | --- | --- |
-| ![Title screen](docs/screenshots/title.png) | ![Challenges list and details](docs/screenshots/challenges.png) |
+| ![Title screen](docs/screenshots/title.png) | ![Profile box at the bottom left of the title screen, P2 focused](docs/screenshots/profiles.png) |
 
-| Round | Challenge run (The Omelette) |
-| --- | --- |
-| ![A round in progress](docs/screenshots/round.png) | ![The Omelette challenge run](docs/screenshots/challenge-run.png) |
+| Challenges | Round | Challenge run (The Omelette) |
+| --- | --- | --- |
+| ![Challenges list and details](docs/screenshots/challenges.png) | ![A round in progress](docs/screenshots/round.png) | ![The Omelette challenge run](docs/screenshots/challenge-run.png) |
 
 ## What is in the game
 

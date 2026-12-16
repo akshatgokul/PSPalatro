@@ -652,7 +652,7 @@ static void menu_draw_logo_ace(float center_x, float center_y, float logo_w)
 // Bottom-left profile box: label, a button with the active profile, and its stats. It lights up when focused.
 static void menu_draw_profile_box()
 {
-    const float w = 78.0f, h = 62.0f, x = 8.0f, y = SCREEN_HEIGHT - UI_PROMPT_BAR_H - h - 8.0f;
+    const float w = 78.0f, h = 66.0f, x = 8.0f, y = SCREEN_HEIGHT - UI_PROMPT_BAR_H - h - 8.0f;
     const bool focused = g_menu.cursor < 0;
     struct SaveSlotInfo info;
     save_utility_slot_info(game_get_profile_slot(), &info);
@@ -664,7 +664,7 @@ static void menu_draw_profile_box()
     menu_draw_button(x + w / 2.0f, y + 21.0f, w - 14.0f, label, UI_ORANGE, focused, true);
     char stats[24];
     snprintf(stats, sizeof(stats), "%u wins", (unsigned)info.wins);
-    graphics_draw_text_center(font_small, stats, x + w / 2.0f, y + h - 9.0f, 1.0f, info.has_run ? UI_MONEY : UI_JOKER_GREY);
+    graphics_draw_text_center(font_small, stats, x + w / 2.0f, y + h - 8.0f, 1.0f, info.has_run ? UI_MONEY : UI_JOKER_GREY);
 }
 
 static void menu_draw_title()
