@@ -34,7 +34,8 @@ If you like what you see, buy the real game:
   Cross drops it, Circle cancels
 - Run info, full and remaining deck views, pause menu and Options
 - Music (5 tracks) and sound effects, played from your own `Balatro.exe`
-- Native PSP saves with Continue
+- Three save profiles (P1 to P3), each with its own stats and run, and native
+  PSP saves with Continue
 - A decoded-texture cache, so every launch after the first is fast
 
 Not every rule matches the original. Known gaps are listed in
@@ -43,8 +44,8 @@ Not every rule matches the original. Known gaps are listed in
 
 ## Status
 
-- Tested on a real PSP: boot, a full run, and Save / Continue through the
-  native Saved Data Utility.
+- Tested on a real PSP: boot, a full run, Save / Continue through the
+  native Saved Data Utility, and switching between the three profiles.
 - Values follow [Update 1.0.1f](https://balatrowiki.org/w/Update_1.0.1f):
   ante score tables, stake stickers, planet levels, and joker costs, rarities
   and effects.
@@ -114,18 +115,26 @@ Run checkpoints and profile data go through the native PSP Saved Data Utility
 (`sceUtilitySavedata`), so they appear in the XMB with PSPalatro's icon and
 background.
 
-- Location: `ms0:/PSP/SAVEDATA/PSPALATRO000N/`, N = 0 to 2 for profiles P1 to P3
-  (in PPSSPP: `<memstick>/PSP/SAVEDATA/PSPALATRO000N/`). Pick the profile under
-  Title > Profile; each keeps its own stats and run. P1 is the original save.
-- Contents: one versioned, checksummed `SAVE.BIN` with the active run
+- Profiles: three, P1 to P3, each with its own stats and its own run. The box
+  at the bottom left of the title screen shows the active one. Triangle cycles
+  P1, P2, P3 from anywhere on the title screen; Left focuses the box and Cross
+  cycles too. Switching drops the active run, so a HOME or sleep snapshot never
+  lands in another profile. The choice is remembered in `slot.dat` next to
+  `EBOOT.PBP`. Settings from Options are shared by all profiles.
+- Location: one native save per profile, `ms0:/PSP/SAVEDATA/PSPALATRO0000/`
+  (P1), `PSPALATRO0001/` (P2) and `PSPALATRO0002/` (P3). In PPSSPP the same
+  folders sit under `<memstick>/PSP/SAVEDATA/`. P1 is the original save, so an
+  existing save and the legacy import carry over to P1.
+- Contents: one versioned, checksummed `SAVE.BIN` per profile with its run
   checkpoint (used by Continue) and profile stats (runs, wins, best ante, stake
   unlocks)
 - The run is checkpointed on entering Blind Select, entering the shop and at
   the start of each round. Quitting from the pause menu saves at Blind Select.
   A finished run clears the checkpoint and keeps the profile.
 - Legacy `save.dat` and `profile.dat` files next to `EBOOT.PBP` are imported
-  once, without being modified or deleted. If the utility is unavailable, the
-  game falls back to writing those files.
+  into P1 once, without being modified or deleted. If the utility is
+  unavailable, the game falls back to writing those files (`save1.dat` and
+  `profile1.dat` for P2, `save2.dat` and `profile2.dat` for P3).
 
 ## Building
 
