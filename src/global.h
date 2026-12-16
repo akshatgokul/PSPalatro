@@ -256,6 +256,8 @@ extern int g_run_info_tab;      // run info tab shown by the draw code: 0 poker 
 
 struct Profile *game_get_profile();
 void game_load_profile();
+int game_get_profile_slot();            // active profile slot 0..2 (P1..P3)
+bool game_switch_profile(int slot);     // false if the slot is already active (or invalid)
 void game_new_run(int deck, int stake, const char *seed);
 void game_new_challenge_run(int challenge, const char *seed);   // challenge = index into g_challenges; seed as game_new_run
 bool game_continue_run();

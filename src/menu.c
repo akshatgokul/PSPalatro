@@ -72,6 +72,7 @@ static struct
 } g_menu;
 
 static const char *const g_title_items[] = { "Play", "Options", "Quit" };
+#define TITLE_ITEM_COUNT 3
 static const char *const g_play_items[] = { "New Run", "Continue", "Challenges", "Back" };
 static const char *const g_pause_items[] = { "Resume", "New Run", "Options", "Main Menu" };
 
@@ -205,9 +206,44 @@ static void menu_apply_overclock()
 
 // ---- input ------------------------------------------------------------------
 
+// Profile box (bottom left): Triangle cycles P1 > P2 > P3 anywhere on the title screen; Left from the
+// list focuses the box (cursor -1) and Cross cycles too. Right / Up / Down hands focus back to the list.
+static void menu_cycle_profile()
+{
+    int next = (game_get_profile_slot() + 1) % SAVEPACK_SLOT_COUNT;
+    if (!game_switch_profile(next)) return;
+    audio_play_sfx(SFX_BUTTON, 1.0f);
+    g_menu.has_save = game_has_save();
+    static char notice[24];
+    snprintf(notice, sizeof(notice), "Profile P%d", next + 1);
+    menu_set_notice(notice);
+}
+
 static void menu_update_title()
 {
-    if (!menu_list_input(3)) return;
+    if (input_was_button_pressed(INPUT_BUTTON_TRIANGLE))
+    {
+        menu_cycle_profile();
+        return;
+    }
+    if (g_menu.cursor < 0)
+    {
+        if (input_was_button_pressed(INPUT_BUTTON_CROSS)) menu_cycle_profile();
+        if (input_was_button_pressed(INPUT_BUTTON_RIGHT) || input_was_button_pressed(INPUT_BUTTON_UP) ||
+            input_was_button_pressed(INPUT_BUTTON_DOWN) || input_was_button_pressed(INPUT_BUTTON_CIRCLE))
+        {
+            audio_play_sfx(SFX_HIGHLIGHT1, 1.0f);
+            g_menu.cursor = 0;
+        }
+        return;
+    }
+    if (input_was_button_pressed(INPUT_BUTTON_LEFT))
+    {
+        audio_play_sfx(SFX_HIGHLIGHT1, 1.0f);
+        g_menu.cursor = -1;
+        return;
+    }
+    if (!menu_list_input(TITLE_ITEM_COUNT)) return;
     audio_play_sfx(SFX_BUTTON, 1.0f);
     switch (g_menu.cursor)
     {
@@ -613,6 +649,24 @@ static void menu_draw_logo_ace(float center_x, float center_y, float logo_w)
 #define P1(a, label)        { { a }, label }
 #define P2(a, b, label)     { { a, b }, label }
 
+// Bottom-left profile box: label, a button with the active profile, and its stats. It lights up when focused.
+static void menu_draw_profile_box()
+{
+    const float w = 78.0f, h = 62.0f, x = 8.0f, y = SCREEN_HEIGHT - UI_PROMPT_BAR_H - h - 8.0f;
+    const bool focused = g_menu.cursor < 0;
+    struct SaveSlotInfo info;
+    save_utility_slot_info(game_get_profile_slot(), &info);
+
+    menu_draw_panel(x, y, w, h);
+    graphics_draw_text_center(font_small, "PROFILE", x + w / 2.0f, y + 12.0f, 1.0f, UI_JOKER_GREY);
+    char label[16];
+    snprintf(label, sizeof(label), "P%d", game_get_profile_slot() + 1);
+    menu_draw_button(x + w / 2.0f, y + 21.0f, w - 14.0f, label, UI_ORANGE, focused, true);
+    char stats[24];
+    snprintf(stats, sizeof(stats), "%u wins", (unsigned)info.wins);
+    graphics_draw_text_center(font_small, stats, x + w / 2.0f, y + h - 9.0f, 1.0f, info.has_run ? UI_MONEY : UI_JOKER_GREY);
+}
+
 static void menu_draw_title()
 {
     float bob = sinf(g_menu.time * 0.04f) * 3.0f;
@@ -629,15 +683,16 @@ static void menu_draw_title()
     }
 
     static const struct UiPrompt title_prompts[] = {
-        P2(UI_ICON_UP, UI_ICON_DOWN, "Select"), P1(UI_ICON_CROSS, "Confirm")
+        P2(UI_ICON_UP, UI_ICON_DOWN, "Select"), P1(UI_ICON_CROSS, "Confirm"), P1(UI_ICON_TRIANGLE, "Profile")
     };
     static const struct UiPrompt play_prompts[] = {
         P2(UI_ICON_UP, UI_ICON_DOWN, "Select"), P1(UI_ICON_CROSS, "Confirm"), P1(UI_ICON_CIRCLE, "Back")
     };
     if (g_menu.screen == MENU_TITLE)
     {
-        menu_draw_list(g_title_items, 3, 136.0f, 28.0f, 130.0f, false);
-        draw_ui_prompt_bar(title_prompts, 2);
+        menu_draw_list(g_title_items, TITLE_ITEM_COUNT, 136.0f, 28.0f, 130.0f, false);
+        menu_draw_profile_box();
+        draw_ui_prompt_bar(title_prompts, 3);
         graphics_draw_text_center(font_small, "Fan project - not affiliated with", SCREEN_WIDTH / 2.0f, CAPTION_Y - 13.0f, 1.0f, UI_JOKER_GREY);
         graphics_draw_text_center(font_small, "Playstack or LocalThunk", SCREEN_WIDTH / 2.0f, CAPTION_Y, 1.0f, UI_JOKER_GREY);
     }

@@ -114,8 +114,9 @@ Run checkpoints and profile data go through the native PSP Saved Data Utility
 (`sceUtilitySavedata`), so they appear in the XMB with PSPalatro's icon and
 background.
 
-- Location: `ms0:/PSP/SAVEDATA/PSPALATRO0000/` (in PPSSPP:
-  `<memstick>/PSP/SAVEDATA/PSPALATRO0000/`)
+- Location: `ms0:/PSP/SAVEDATA/PSPALATRO000N/`, N = 0 to 2 for profiles P1 to P3
+  (in PPSSPP: `<memstick>/PSP/SAVEDATA/PSPALATRO000N/`). Pick the profile under
+  Title > Profile; each keeps its own stats and run. P1 is the original save.
 - Contents: one versioned, checksummed `SAVE.BIN` with the active run
   checkpoint (used by Continue) and profile stats (runs, wins, best ante, stake
   unlocks)

@@ -180,3 +180,36 @@ enum SaveNativeStatus save_pack_apply_stale_marker(enum SaveNativeStatus native_
     if (native_status == SAVE_NATIVE_OK && stale_marker && has_legacy_profile) return SAVE_NATIVE_NO_DATA;
     return native_status;
 }
+
+int save_slot_clamp(int slot)
+{
+    if (slot < 0) return 0;
+    if (slot >= SAVEPACK_SLOT_COUNT) return SAVEPACK_SLOT_COUNT - 1;
+    return slot;
+}
+
+const char *save_slot_name(int slot)
+{
+    static const char *const names[SAVEPACK_SLOT_COUNT] = { "0000", "0001", "0002" };
+    return names[save_slot_clamp(slot)];
+}
+
+void save_slot_legacy_name(int slot, const char *stem, const char *ext, char *out, size_t out_size)
+{
+    if (out == NULL || out_size == 0) return;
+    slot = save_slot_clamp(slot);
+    if (slot == 0) snprintf(out, out_size, "%s.%s", stem, ext);
+    else snprintf(out, out_size, "%s%d.%s", stem, slot, ext);
+}
+
+int save_slot_parse(const uint8_t *buf, size_t size)
+{
+    if (buf == NULL || size < 1) return 0;
+    if (buf[0] < '0' || buf[0] > '0' + SAVEPACK_SLOT_COUNT - 1) return 0;
+    return buf[0] - '0';
+}
+
+uint8_t save_slot_encode(int slot)
+{
+    return (uint8_t)('0' + save_slot_clamp(slot));
+}

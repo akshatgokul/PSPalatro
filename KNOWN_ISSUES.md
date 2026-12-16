@@ -40,9 +40,16 @@ listed here aims to match the game and the
 - Saves older than format v6 are refused and Continue is greyed out. A corrupt
   save is detected by its checksum and removed when Continue fails. A save
   written by a newer version of the game is kept and left untouched.
+- **Profiles.** Title > Profile switches between three profiles, P1 to P3.
+  Each has its own stats and its own run checkpoint, and the choice is
+  remembered in `slot.dat` next to `EBOOT.PBP`. Switching is only offered on
+  the title screen. P1 is the old single save, so existing saves and the
+  legacy import belong to P1. P2 and P3 use `save1.dat` / `profile1.dat` and
+  `save2.dat` / `profile2.dat` only as the fallback when the utility fails.
+  Settings and unlocks from Options are shared by all profiles.
 - Saves use the native Saved Data Utility in
-  `ms0:/PSP/SAVEDATA/PSPALATRO0000/SAVE.BIN` (PPSSPP:
-  `<memstick>/PSP/SAVEDATA/PSPALATRO0000/`). One checksummed file holds the
+  `ms0:/PSP/SAVEDATA/PSPALATRO000N/SAVE.BIN`, N = 0 to 2 for P1 to P3
+  (PPSSPP: `<memstick>/PSP/SAVEDATA/PSPALATRO000N/`). One checksummed file holds the
   profile and the optional run checkpoint. Legacy `save.dat` and
   `profile.dat` next to `EBOOT.PBP` are imported once and left alone. If the
   utility fails, the game writes those files instead.

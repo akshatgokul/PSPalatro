@@ -68,6 +68,10 @@ TESTS = test_main.c \
 tests_run.exe: $(CORE) $(ENGINE) $(TESTS)
 	$(CC) $(CFLAGS) -I../src -o tests_run.exe $(CORE) $(ENGINE) $(TESTS) -lm
 
+# Real src/save_utility.c against a fake Saved Data Utility: profile slot isolation, persistence, fallback.
+su_slots_test.exe: $(CORE) $(ENGINE) ../src/save_utility.c su_slots_test.c
+	$(CC) -Ipsp_stub_su $(CFLAGS) -DHOST_REAL_SAVE_UTILITY -I../src -o su_slots_test.exe $(CORE) $(ENGINE) ../src/save_utility.c su_slots_test.c -lm
+
 test_rates.exe: $(CORE) $(ENGINE) test_rates.c
 	$(CC) $(CFLAGS) -DTEST_RATES_STANDALONE -I../src -o test_rates.exe $(CORE) $(ENGINE) test_rates.c -lm
 

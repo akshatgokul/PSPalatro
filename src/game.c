@@ -2041,6 +2041,9 @@ void game_init_logic()
 
 static struct Profile g_profile;
 
+// True between starting / continuing a run and its end; HOME quit and suspend never write a save outside a run.
+static bool g_run_active = false;
+
 struct Profile *game_get_profile()
 {
     return &g_profile;
@@ -2049,6 +2052,21 @@ struct Profile *game_get_profile()
 void game_load_profile()
 {
     save_utility_load_profile(&g_profile);
+}
+
+int game_get_profile_slot()
+{
+    return save_utility_get_slot();
+}
+
+// Title screen only. The run left in RAM by Pause > Main Menu was already checkpointed to the old slot;
+// it must not be snapshotted into the new one (HOME / sleep), so it stops being "active" here.
+bool game_switch_profile(int slot)
+{
+    if (!save_utility_set_slot(slot)) return false;
+    g_run_active = false;
+    game_load_profile();
+    return true;
 }
 
 static void game_record_run_end(bool won)
@@ -2093,8 +2111,6 @@ static bool game_save_live_snapshot()
     return ok;
 }
 
-// True between starting / continuing a run and its end; HOME quit and suspend never write a save outside a run.
-static bool g_run_active = false;
 
 void game_set_run_active(bool active) { g_run_active = active; }   // tests start runs without game_new_run
 

@@ -14,9 +14,19 @@ void game_input_update(bool no_input) { (void)no_input; }
 bool input_was_button_pressed(unsigned int button) { (void)button; return false; }
 void audio_set_save_dialog_active(bool active) { (void)active; }
 
+#ifndef HOST_REAL_SAVE_UTILITY   // tests/test_save_utility.c links the real src/save_utility.c instead
 bool save_utility_load_profile(struct Profile *profile)
 {
     return profile_load(profile, PROFILE_FILE_NAME);
+}
+
+int save_utility_get_slot(void) { return 0; }
+bool save_utility_set_slot(int slot) { (void)slot; return false; }
+bool save_utility_slot_info(int slot, struct SaveSlotInfo *info)
+{
+    (void)slot;
+    if (info != NULL) memset(info, 0, sizeof(*info));
+    return info != NULL;
 }
 
 bool save_utility_save_profile(const struct Profile *profile)
@@ -62,3 +72,4 @@ bool save_utility_run_load_dialog(struct GameState *state, struct Profile *profi
     (void)profile;
     return save_utility_load_run(state);
 }
+#endif

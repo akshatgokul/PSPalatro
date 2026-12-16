@@ -90,3 +90,23 @@ bool save_pack_should_delete_legacy_file(bool native_active, bool migrated_from_
 // snapshot is migrated over it. Without a legacy profile the snapshot is incomplete: native stays.
 enum SaveNativeStatus save_pack_apply_stale_marker(enum SaveNativeStatus native_status,
                                                    bool stale_marker, bool has_legacy_profile);
+
+// ---- profile slots ------------------------------------------------------------------------
+// Three independent profiles (P1..P3). Each owns one savedata directory (PSPALATRO0000..0002) holding
+// its stats and its run checkpoint. Slot 0 keeps the pre-slot legacy file names, so existing saves
+// and legacy migration belong to P1.
+
+#define SAVEPACK_SLOT_COUNT 3
+
+// Out-of-range slots clamp to the nearest valid one.
+int save_slot_clamp(int slot);
+
+// savedata directory suffix for a slot: "0000", "0001", "0002".
+const char *save_slot_name(int slot);
+
+// Legacy-style file name for a slot: slot 0 is "<stem>.<ext>", slot N is "<stem>N.<ext>".
+void save_slot_legacy_name(int slot, const char *stem, const char *ext, char *out, size_t out_size);
+
+// Active-slot file contents: a single ASCII digit. Anything else means slot 0.
+int save_slot_parse(const uint8_t *buf, size_t size);
+uint8_t save_slot_encode(int slot);

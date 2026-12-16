@@ -26,7 +26,6 @@
 #include "save_utility.h"
 
 #define SAVE_UTILITY_GAME_NAME          "PSPALATRO"
-#define SAVE_UTILITY_AUTOSAVE_SLOT      "0000"
 #define SAVE_UTILITY_FILE_NAME          "SAVE.BIN"
 #define SAVE_UTILITY_KEY                "PSPALATRO_KEY01"
 #define SAVE_UTILITY_MAX_BUF_SIZE       (64u * 1024u)
@@ -35,7 +34,11 @@
 // Dialog result before the utility writes one: a loop that idles out or never finishes is a failure.
 #define SAVE_UTILITY_ERR_NOT_RUN        ((int)0x80110001)
 // Exists while the legacy files hold a newer snapshot than the native copy (failed native write).
-#define SAVE_UTILITY_STALE_FILE         "native.stale"
+// Per slot: native.stale (P1), native1.stale (P2), native2.stale (P3).
+#define SAVE_UTILITY_STALE_STEM         "native"
+#define SAVE_UTILITY_STALE_EXT          "stale"
+// One ASCII digit: the profile slot that was active when the game last ran.
+#define SAVE_UTILITY_SLOT_FILE          "slot.dat"
 
 // Embedded ICON0 and PIC1 built by Makefile (`psp-ld -r -b binary`).
 extern unsigned char _binary_media_pspalatro_icon_png_start[];
@@ -60,17 +63,19 @@ static unsigned int __attribute__((aligned(16))) g_save_draw_list[2048];
 static PspUtilitySavedataListSaveNewData g_new_data;
 static char g_new_save_title[] = "New Save";
 
+// The manual dialogs list exactly the profile slots.
 static char g_slot_list[][20] = {
     "0000",
     "0001",
     "0002",
-    "0003",
-    "0004",
     ""
 };
 
 // Runtime state and in-memory cache so menu returns avoid redundant savedata probes.
 static bool g_initialized = false;
+static bool g_slot_loaded = false;  // active slot read from SAVE_UTILITY_SLOT_FILE
+static int g_slot = 0;              // active profile slot; every cache and legacy file below belongs to it
+static int g_io_slot = 0;           // slot the next native dialog reads/writes (differs from g_slot only while peeking)
 static bool g_native_active = true;
 static bool g_migrated_from_legacy = false;
 static bool g_stale = false;    // legacy files are the current copy; native is behind until a write succeeds
@@ -176,7 +181,7 @@ static void configure_dialog_common(int mode, void *data_buf, size_t data_buf_si
 
     copy_cstr(g_dialog.key, sizeof(g_dialog.key), SAVE_UTILITY_KEY);
     copy_cstr(g_dialog.gameName, sizeof(g_dialog.gameName), SAVE_UTILITY_GAME_NAME);
-    copy_cstr(g_dialog.saveName, sizeof(g_dialog.saveName), SAVE_UTILITY_AUTOSAVE_SLOT);
+    copy_cstr(g_dialog.saveName, sizeof(g_dialog.saveName), save_slot_name(g_io_slot));
     copy_cstr(g_dialog.fileName, sizeof(g_dialog.fileName), SAVE_UTILITY_FILE_NAME);
 
     g_dialog.dataBuf = data_buf;
@@ -388,12 +393,16 @@ static bool native_write_packed(int mode, const struct Profile *profile,
 
 // ---- legacy file helpers ---------------------------------------------------
 
+static const char *legacy_save_path(void);
+static const char *legacy_profile_path(void);
+static const char *stale_marker_path(void);
+
 static bool read_legacy_run_bytes(uint8_t **out_buf, size_t *out_len)
 {
     *out_buf = NULL;
     *out_len = 0;
 
-    FILE *f = fopen(SAVE_FILE_NAME, "rb");
+    FILE *f = fopen(legacy_save_path(), "rb");
     if (f == NULL) return false;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
     long sz = ftell(f);
@@ -425,9 +434,31 @@ static bool read_legacy_run_bytes(uint8_t **out_buf, size_t *out_len)
     return false;
 }
 
+// Legacy file names of the active slot (P1 keeps save.dat / profile.dat).
+static const char *legacy_save_path(void)
+{
+    static char name[24];
+    save_slot_legacy_name(g_slot, "save", "dat", name, sizeof(name));
+    return name;
+}
+
+static const char *legacy_profile_path(void)
+{
+    static char name[24];
+    save_slot_legacy_name(g_slot, "profile", "dat", name, sizeof(name));
+    return name;
+}
+
+static const char *stale_marker_path(void)
+{
+    static char name[24];
+    save_slot_legacy_name(g_slot, SAVE_UTILITY_STALE_STEM, SAVE_UTILITY_STALE_EXT, name, sizeof(name));
+    return name;
+}
+
 static bool legacy_has_run_header(void)
 {
-    FILE *f = fopen(SAVE_FILE_NAME, "rb");
+    FILE *f = fopen(legacy_save_path(), "rb");
     if (f == NULL) return false;
     uint8_t head[12];
     bool ok = fread(head, 1, sizeof(head), f) == sizeof(head) &&
@@ -446,7 +477,7 @@ static bool file_exists(const char *path)
 
 static bool stale_marker_exists(void)
 {
-    return file_exists(SAVE_UTILITY_STALE_FILE);
+    return file_exists(stale_marker_path());
 }
 
 // Native write failed (or native is off): make the legacy files a full current snapshot of the
@@ -455,10 +486,10 @@ static bool legacy_snapshot(void)
 {
     bool ok = true;
     // Always write the profile (commit_native does too): the marker is only honoured next to a profile.dat.
-    ok = profile_save(&g_cached_profile, PROFILE_FILE_NAME);
+    ok = profile_save(&g_cached_profile, legacy_profile_path());
     if (g_has_run_cache && g_cached_run != NULL)
     {
-        FILE *f = fopen(SAVE_FILE_NAME, "wb");
+        FILE *f = fopen(legacy_save_path(), "wb");
         if (f == NULL) ok = false;
         else
         {
@@ -468,11 +499,11 @@ static bool legacy_snapshot(void)
     }
     else
     {
-        if (remove(SAVE_FILE_NAME) != 0 && file_exists(SAVE_FILE_NAME)) ok = false;
+        if (remove(legacy_save_path()) != 0 && file_exists(legacy_save_path())) ok = false;
     }
     g_stale = true; // in-session the caches are the truth even if the snapshot failed
     if (!ok) return false; // a partial snapshot must not get a marker that lets it beat native next boot
-    FILE *m = fopen(SAVE_UTILITY_STALE_FILE, "wb");
+    FILE *m = fopen(stale_marker_path(), "wb");
     if (m == NULL) return false;
     bool wrote = fputc('1', m) != EOF;
     return fclose(m) == 0 && wrote;
@@ -489,7 +520,14 @@ static bool commit_native(const struct Profile *profile, bool has_run, const uin
     }
     if (g_stale)
     {
-        if (remove(SAVE_UTILITY_STALE_FILE) == 0 || !stale_marker_exists()) g_stale = false;
+        if (remove(stale_marker_path()) == 0 || !stale_marker_exists()) g_stale = false;
+        // P2/P3 legacy files only ever hold a failed-write fallback snapshot; native is current again, so
+        // they must not resurrect after the savedata is deleted in the XMB. (P1's are the user's old saves.)
+        if (!g_stale && g_slot > 0)
+        {
+            remove(legacy_profile_path());
+            remove(legacy_save_path());
+        }
     }
     return true;
 }
@@ -527,6 +565,17 @@ static void save_utility_ensure_init(void)
     if (g_initialized) return;
     g_initialized = true;
 
+    if (!g_slot_loaded)
+    {
+        g_slot_loaded = true;
+        uint8_t digit[1];
+        FILE *sf = fopen(SAVE_UTILITY_SLOT_FILE, "rb");
+        size_t got = (sf != NULL) ? fread(digit, 1, 1, sf) : 0;
+        if (sf != NULL) fclose(sf);
+        g_slot = save_slot_parse(digit, got);
+    }
+    g_io_slot = g_slot;
+
     profile_init(&g_cached_profile);
     g_has_profile_cache = false;
     g_has_run_cache = false;
@@ -551,7 +600,7 @@ static void save_utility_ensure_init(void)
 
     if (status != SAVE_NATIVE_OK || stale)
     {
-        has_legacy_prof = profile_load(&legacy_prof, PROFILE_FILE_NAME);
+        has_legacy_prof = profile_load(&legacy_prof, legacy_profile_path());
         has_legacy_run = read_legacy_run_bytes(&legacy_run, &legacy_run_len);
     }
     status = save_pack_apply_stale_marker(status, stale, has_legacy_prof);
@@ -562,7 +611,7 @@ static void save_utility_ensure_init(void)
     {
         case SAVE_MIGRATE_USE_NATIVE:
             g_native_active = true;
-            if (stale) remove(SAVE_UTILITY_STALE_FILE); // no profile.dat to pair with: marker is useless
+            if (stale) remove(stale_marker_path()); // no profile.dat to pair with: marker is useless
             if (view.has_profile && profile_deserialize(&g_cached_profile, view.profile_data, view.profile_len))
             {
                 g_has_profile_cache = true;
@@ -697,7 +746,7 @@ bool save_utility_load_run(struct GameState *state)
         return false;
     }
 
-    return save_load_game_state_from_file(state, SAVE_FILE_NAME);
+    return save_load_game_state_from_file(state, legacy_save_path());
 }
 
 bool save_utility_has_run(void)
@@ -733,7 +782,7 @@ void save_utility_delete_run(const struct Profile *profile)
 
     if (save_pack_should_delete_legacy_file(g_native_active, g_migrated_from_legacy))
     {
-        remove(SAVE_FILE_NAME);
+        remove(legacy_save_path());
     }
 }
 
@@ -786,3 +835,103 @@ bool save_utility_run_load_dialog(struct GameState *state, struct Profile *profi
     free(native_buf);
     return ok;
 }
+
+// ---- profile slots -----------------------------------------------------------------------
+
+int save_utility_get_slot(void)
+{
+    save_utility_ensure_init();
+    return g_slot;
+}
+
+// Makes `slot` the active profile: drops every cache of the old slot and re-reads the new one.
+// Returns false (and changes nothing) when the slot is already active or out of range.
+bool save_utility_set_slot(int slot)
+{
+    save_utility_ensure_init();
+    if (slot < 0 || slot >= SAVEPACK_SLOT_COUNT || slot == g_slot) return false;
+
+    g_slot = slot;
+    g_io_slot = slot;
+    cache_set_run(NULL, 0);
+    g_has_profile_cache = false;
+    g_native_active = true;
+    g_migrated_from_legacy = false;
+    g_stale = false;
+    g_initialized = false;      // save_utility_ensure_init() reloads the new slot's profile and run
+
+    // A failed write only costs the remembered choice on the next boot (P1 again).
+    FILE *f = fopen(SAVE_UTILITY_SLOT_FILE, "wb");
+    if (f != NULL)
+    {
+        uint8_t digit = save_slot_encode(slot);
+        fwrite(&digit, 1, 1, f);
+        fclose(f);
+    }
+    save_utility_ensure_init();
+    return true;
+}
+
+bool save_utility_slot_info(int slot, struct SaveSlotInfo *info)
+{
+    if (info == NULL || slot < 0 || slot >= SAVEPACK_SLOT_COUNT) return false;
+    save_utility_ensure_init();
+    memset(info, 0, sizeof(*info));
+
+    if (slot == g_slot)
+    {
+        info->has_run = save_utility_has_run();
+        info->used = g_has_profile_cache || info->has_run;
+        info->runs = g_cached_profile.runs;
+        info->wins = g_cached_profile.wins;
+        info->best_ante = g_cached_profile.best_ante;
+        return true;
+    }
+
+    // Another slot: read its savedata directly (silent AUTOLOAD, nothing cached or changed).
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    g_io_slot = slot;
+    enum SaveNativeStatus status = native_read_raw(PSP_UTILITY_SAVEDATA_AUTOLOAD, &buf, &size);
+    g_io_slot = g_slot;
+
+    struct SavePackView view;
+    if (status == SAVE_NATIVE_OK && save_pack_decode(buf, size, &view))
+    {
+        struct Profile p;
+        if (view.has_profile && profile_deserialize(&p, view.profile_data, view.profile_len))
+        {
+            info->runs = p.runs;
+            info->wins = p.wins;
+            info->best_ante = p.best_ante;
+            info->used = true;
+        }
+        if (view.has_run && save_pack_has_valid_run_header(view.run_data, view.run_len))
+        {
+            info->has_run = true;
+            info->used = true;
+        }
+    }
+    free(buf);
+    return true;
+}
+
+#ifdef HOST_REAL_SAVE_UTILITY
+// Host test only (tests/test_save_utility.c): forget all state, as if the game had just been launched.
+void save_utility_test_reboot(void)
+{
+    free(g_cached_run);
+    g_cached_run = NULL;
+    g_cached_run_len = 0;
+    g_has_run_cache = false;
+    g_has_profile_cache = false;
+    profile_init(&g_cached_profile);
+    g_initialized = false;
+    g_slot_loaded = false;
+    g_slot = 0;
+    g_io_slot = 0;
+    g_native_active = true;
+    g_migrated_from_legacy = false;
+    g_stale = false;
+}
+#endif

@@ -108,6 +108,24 @@ def format_coverage(rows):
     return "\n".join(out)
 
 
+def slots_harness():
+    """The real src/save_utility.c against a fake Saved Data Utility (tests/su_slots_test.c). Not part of coverage."""
+    exe = os.path.join(BUILD, "su_slots_test.exe")
+    core = sorted(glob.glob(os.path.join(ROOT, "src", "core", "*.c")))
+    engine = [os.path.join(ROOT, "src", n) for n in ENGINE]
+    tests = os.path.join(ROOT, "tests")
+    r = run([GCC, "-std=gnu99", "-O0", "-w", "-I" + os.path.join(tests, "psp_stub_su"), "-I" + os.path.join(tests, "psp_stub"),
+             "-I" + os.path.join(ROOT, "src"), "-DHOST_REAL_SAVE_UTILITY", "-o", exe, *core, *engine,
+             os.path.join(tests, "host_stubs.c"), os.path.join(ROOT, "src", "save_utility.c"),
+             os.path.join(tests, "su_slots_test.c"), "-lm"])
+    if r.returncode != 0:
+        print(r.stderr)
+        return False
+    r = run([exe], cwd=BUILD)
+    sys.stdout.write(r.stdout)
+    return r.returncode == 0
+
+
 def main():
     exe, warnings = build()
     if exe is None:
@@ -119,6 +137,7 @@ def main():
     if r.stderr:
         sys.stdout.write(r.stderr)
     tests_ok = r.returncode == 0
+    slots_ok = slots_harness()
     total = re.search(r"TOTAL suites=(\d+) failed_suites=(\d+) cases=(\d+) assertions=(\d+) failures=(\d+)", r.stdout)
 
     rows = coverage()
@@ -143,9 +162,10 @@ def main():
     if total:
         print("suites %s  cases %s  assertions %s  failures %s" % (total.group(1), total.group(3), total.group(4), total.group(5)))
     print("tests:    %s" % ("PASS" if tests_ok else "FAIL"))
+    print("slots:    %s" % ("PASS" if slots_ok else "FAIL"))
     print("coverage: %s" % ("PASS (every core file >= %.0f%% lines)" % LINE_TARGET if not low else "FAIL below %.0f%%: %s" % (LINE_TARGET, ", ".join(low))))
     print("audit:    %s" % ("PASS" if audit.returncode == 0 else "FAIL"))
-    ok = tests_ok and not low and audit.returncode == 0 and not warnings
+    ok = tests_ok and slots_ok and not low and audit.returncode == 0 and not warnings
     print("RESULT:   %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

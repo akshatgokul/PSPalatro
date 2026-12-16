@@ -801,6 +801,40 @@ int test_save(void)
         free(run_buf);
     }
 
+    // Profile slots
+    {
+        TEST_ASSERT_EQ_INT(SAVEPACK_SLOT_COUNT, 3);
+        TEST_ASSERT_EQ_INT(save_slot_clamp(-5), 0);
+        TEST_ASSERT_EQ_INT(save_slot_clamp(1), 1);
+        TEST_ASSERT_EQ_INT(save_slot_clamp(2), 2);
+        TEST_ASSERT_EQ_INT(save_slot_clamp(3), 2);
+        TEST_ASSERT(strcmp(save_slot_name(0), "0000") == 0);
+        TEST_ASSERT(strcmp(save_slot_name(1), "0001") == 0);
+        TEST_ASSERT(strcmp(save_slot_name(2), "0002") == 0);
+        TEST_ASSERT(strcmp(save_slot_name(99), "0002") == 0);
+
+        char name[24];
+        save_slot_legacy_name(0, "save", "dat", name, sizeof(name));
+        TEST_ASSERT(strcmp(name, "save.dat") == 0);            // P1 keeps the pre-slot file names
+        save_slot_legacy_name(1, "profile", "dat", name, sizeof(name));
+        TEST_ASSERT(strcmp(name, "profile1.dat") == 0);
+        save_slot_legacy_name(2, "native", "stale", name, sizeof(name));
+        TEST_ASSERT(strcmp(name, "native2.stale") == 0);
+        save_slot_legacy_name(1, "save", "dat", name, 5);      // truncates, stays terminated
+        TEST_ASSERT(strlen(name) == 4);
+
+        for (int slot = 0; slot < SAVEPACK_SLOT_COUNT; slot++)
+        {
+            uint8_t b = save_slot_encode(slot);
+            TEST_ASSERT_EQ_INT(save_slot_parse(&b, 1), slot);
+        }
+        const uint8_t bad[] = { '7' }, junk[] = { 'x' };
+        TEST_ASSERT_EQ_INT(save_slot_parse(bad, 1), 0);
+        TEST_ASSERT_EQ_INT(save_slot_parse(junk, 1), 0);
+        TEST_ASSERT_EQ_INT(save_slot_parse(bad, 0), 0);
+        TEST_ASSERT_EQ_INT(save_slot_parse(NULL, 1), 0);
+    }
+
     test_core_field_bounds();
     test_live_round_endless_boss();
     test_live_shop_joker_stickers();
